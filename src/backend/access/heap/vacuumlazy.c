@@ -867,6 +867,12 @@ heap_vacuum_rel(Relation rel, const VacuumParams *params,
 #endif
 
 	/*
+	 * Used by tests to pause after the cutoffs and vistest are determined but
+	 * before any heap page is processed.
+	 */
+	INJECTION_POINT("vacuum-heap-scan-start", NULL);
+
+	/*
 	 * Call lazy_scan_heap to perform all required heap pruning, index
 	 * vacuuming, and heap vacuuming (plus related processing)
 	 */

@@ -930,6 +930,77 @@ select injection_points_wakeup('startup-logical-decoding-status-change-end-of-re
 		'',
 		"logical slot creation succeeds during end-of-recovery activation");
 	$standby6->stop;
+
+	# Test that VACUUM of a user catalog table doesn't remove tuples required
+	# by a logical slot created while the VACUUM is running.  VACUUM chooses
+	# the horizon to use for pruning only once per relation, so it must use the
+	# one respecting the slot's catalog_xmin even if logical decoding is
+	# disabled when it starts.
+
+	# Drop the physical slot used by standby5.  It still has the xmin reported
+	# by hot standby feedback, which would prevent VACUUM from removing any
+	# dead tuples of the table.
+	$primary->safe_psql('postgres',
+		qq[select pg_drop_replication_slot('phys_slot')]);
+
+	# Create a user catalog table whose first part is dead.  The memory used
+	# for dead items mostly depends on the number of heap pages having them,
+	# so we use a low fillfactor to spread the dead tuples over many pages
+	# without creating many of them.  The index also uses a low fillfactor
+	# so that the dead tuples empty some of its leaf pages.  We disable
+	# autovacuum on the table so that the dead tuples are left for the VACUUM
+	# below.
+	$primary->safe_psql(
+		'postgres', qq[
+create table user_catalog (id int, pad text) with (user_catalog_table = true, autovacuum_enabled = off, fillfactor = 10);
+insert into user_catalog select i, repeat('x', 200) from generate_series(1, 360) i;
+create index user_catalog_idx on user_catalog (id) with (fillfactor = 10);
+delete from user_catalog where id <= 250;
+]);
+
+	# Start VACUUM and stop it before scanning the heap.  We use the minimum
+	# maintenance_work_mem so that VACUUM vacuums the index in the middle of
+	# the heap scan.  Deleting index pages there makes nbtree recompute the
+	# horizons, without which VACUUM would not consider tuples deleted after
+	# its start as removable anyway.  The TOAST table is skipped as VACUUM
+	# would stop at the injection point again for it.
+	my $psql_vacuum = $primary->background_psql('postgres');
+	my $psql_vacuum_pid = $psql_vacuum->query_safe('select pg_backend_pid()');
+	$psql_vacuum->query_until(
+		qr/vacuum_user_catalog/,
+		q(\echo vacuum_user_catalog
+select injection_points_set_local();
+select injection_points_attach('vacuum-heap-scan-start', 'wait');
+set maintenance_work_mem = '64kB';
+vacuum (process_toast false) user_catalog;
+));
+	$primary->wait_for_event('client backend', 'vacuum-heap-scan-start');
+	note("injection_point 'vacuum-heap-scan-start' is reached");
+
+	# Enable logical decoding by creating a logical slot, and delete tuples at
+	# the end of the table.  The deleting transaction doesn't precede the
+	# slot's catalog_xmin, so the deleted tuples must not be removed.
+	$primary->safe_psql('postgres',
+		qq[select pg_create_logical_replication_slot('slot_vacuum', 'test_decoding')]
+	);
+	test_wal_level($primary, "replica|logical",
+		"logical decoding got enabled while vacuuming a user catalog table");
+	$primary->safe_psql('postgres',
+		qq[delete from user_catalog where id > 350]);
+
+	# Let the VACUUM complete.
+	$primary->safe_psql('postgres',
+		qq[select injection_points_wakeup('vacuum-heap-scan-start')]);
+	quit_and_wait($primary, $psql_vacuum, $psql_vacuum_pid);
+
+	# Check that the deleted tuples are still there.
+	my ($ret, $stdout, $stderr) =
+	  $primary->psql('postgres', qq[vacuum (verbose) user_catalog]);
+	like(
+		$stderr,
+		qr/, 10 are dead but not yet removable/,
+		"VACUUM keeps user catalog tuples required by a concurrently-created logical slot"
+	);
 }
 
 $primary->stop;

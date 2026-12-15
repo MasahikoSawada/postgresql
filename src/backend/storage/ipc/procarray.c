@@ -1921,8 +1921,21 @@ GlobalVisHorizonKindForRel(Relation rel)
 	if (rel == NULL || rel->rd_rel->relisshared || RecoveryInProgress())
 		return VISHORIZON_SHARED;
 	else if (IsCatalogRelation(rel) ||
-			 RelationIsAccessibleInLogicalDecoding(rel))
+			 (RelationNeedsWAL(rel) && RelationIsUsedAsCatalogTable(rel)))
+	{
+		/*
+		 * User catalog tables use the catalog horizon even while logical
+		 * decoding is disabled.  Logical decoding can be enabled while a
+		 * caller is still using the GlobalVisState chosen here; for example,
+		 * VACUUM keeps using it for the whole relation.  If the choice
+		 * depended on whether logical decoding is enabled, such a caller
+		 * could remove tuples required by the catalog_xmin of a logical slot
+		 * created in the meantime.  The catalog horizon is the same as the
+		 * data horizon unless a slot has catalog_xmin, so this doesn't hold
+		 * back tuple removal while logical decoding is disabled.
+		 */
 		return VISHORIZON_CATALOG;
+	}
 	else if (!RELATION_IS_LOCAL(rel))
 		return VISHORIZON_DATA;
 	else
