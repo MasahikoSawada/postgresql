@@ -356,6 +356,32 @@ test_wal_level($standby3, "replica|logical",
 	"effective_wal_level remains 'logical' on standby even after setting wal_level to 'replica' on primary"
 );
 
+# Disable and enable logical decoding again on the primary, and create a
+# logical slot on the standby3 after that.
+$primary->safe_psql('postgres',
+	qq[select pg_drop_replication_slot('test_slot')]);
+wait_for_logical_decoding_disabled($primary);
+$primary->safe_psql('postgres',
+	qq[select pg_create_logical_replication_slot('test_slot', 'pgoutput')]);
+$primary->wait_for_replay_catchup($standby3);
+$standby3->create_logical_slot_on_standby($primary, 'standby3_slot2',
+	'postgres');
+
+# Crash the standby3 so that the record disabling logical decoding is
+# replayed again. The slot created after logical decoding was enabled again
+# must not be invalidated by that.
+$standby3->stop('immediate');
+$standby3->start;
+$primary->wait_for_replay_catchup($standby3);
+$result = $standby3->safe_psql('postgres',
+	qq[select invalidation_reason is null from pg_replication_slots where slot_name = 'standby3_slot2']
+);
+is($result, 't',
+	"logical slot created after re-enabling logical decoding survives crash recovery"
+);
+$standby3->safe_psql('postgres',
+	qq[select pg_drop_replication_slot('standby3_slot2')]);
+
 # Promote the standby3 and verify that effective_wal_level got decreased to
 # 'replica' after the promotion since there is no valid logical slot.
 $standby3->promote;

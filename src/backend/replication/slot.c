@@ -42,6 +42,7 @@
 #include "access/transam.h"
 #include "access/xlog_internal.h"
 #include "access/xlogrecovery.h"
+#include "access/xlogutils.h"
 #include "common/file_utils.h"
 #include "common/string.h"
 #include "miscadmin.h"
@@ -1903,7 +1904,8 @@ CanInvalidateIdleSlot(ReplicationSlot *s)
  */
 static ReplicationSlotInvalidationCause
 DetermineSlotInvalidationCause(uint32 possible_causes, ReplicationSlot *s,
-							   XLogRecPtr oldestLSN, Oid dboid,
+							   XLogRecPtr oldestLSN, XLogRecPtr disabledLSN,
+							   Oid dboid,
 							   TransactionId snapshotConflictHorizon,
 							   TimestampTz *inactive_since, TimestampTz now)
 {
@@ -1940,7 +1942,16 @@ DetermineSlotInvalidationCause(uint32 possible_causes, ReplicationSlot *s,
 
 	if (possible_causes & RS_INVAL_WAL_LEVEL)
 	{
-		if (SlotIsLogical(s))
+		/*
+		 * A logical slot is affected only if it requires WAL older than the
+		 * end of the record that disabled logical decoding.  A slot whose
+		 * restart_lsn is at or beyond that point was created after logical
+		 * decoding was enabled again, so all WAL it requires has the
+		 * information logical decoding needs.  We can see such a slot when
+		 * the record is replayed again by crash recovery, or when the slot
+		 * was synchronized from the primary before the record is replayed.
+		 */
+		if (SlotIsLogical(s) && s->data.restart_lsn < disabledLSN)
 			return RS_INVAL_WAL_LEVEL;
 	}
 
@@ -1996,7 +2007,7 @@ DetermineSlotInvalidationCause(uint32 possible_causes, ReplicationSlot *s,
 static bool
 InvalidatePossiblyObsoleteSlot(uint32 possible_causes,
 							   ReplicationSlot *s,
-							   XLogRecPtr oldestLSN,
+							   XLogRecPtr oldestLSN, XLogRecPtr disabledLSN,
 							   Oid dboid, TransactionId snapshotConflictHorizon,
 							   bool *released_lock_out)
 {
@@ -2048,6 +2059,7 @@ InvalidatePossiblyObsoleteSlot(uint32 possible_causes,
 		if (s->data.invalidated == RS_INVAL_NONE)
 			invalidation_cause = DetermineSlotInvalidationCause(possible_causes,
 																s, oldestLSN,
+																disabledLSN,
 																dboid,
 																snapshotConflictHorizon,
 																&inactive_since,
@@ -2219,8 +2231,8 @@ InvalidatePossiblyObsoleteSlot(uint32 possible_causes,
  * - RS_INVAL_WAL_REMOVED: requires a LSN older than the given segment
  * - RS_INVAL_HORIZON: requires a snapshot <= the given horizon in the given
  *   db; dboid may be InvalidOid for shared relations
- * - RS_INVAL_WAL_LEVEL: is a logical slot and effective_wal_level is not
- *   logical.
+ * - RS_INVAL_WAL_LEVEL: is a logical slot that requires WAL older than the
+ *   end of the record disabling logical decoding, which is being replayed
  * - RS_INVAL_IDLE_TIMEOUT: has been idle longer than the configured
  *   "idle_replication_slot_timeout" duration.
  *
@@ -2239,6 +2251,7 @@ InvalidateObsoleteReplicationSlots(uint32 possible_causes,
 								   TransactionId snapshotConflictHorizon)
 {
 	XLogRecPtr	oldestLSN;
+	XLogRecPtr	disabledLSN = InvalidXLogRecPtr;
 	bool		invalidated = false;
 	bool		invalidated_logical = false;
 	bool		found_valid_logicalslot;
@@ -2251,6 +2264,17 @@ InvalidateObsoleteReplicationSlots(uint32 possible_causes,
 		return invalidated;
 
 	XLogSegNoOffsetToRecPtr(oldestSegno, 0, wal_segment_size, oldestLSN);
+
+	/*
+	 * RS_INVAL_WAL_LEVEL is requested only while replaying a record that
+	 * disables logical decoding.  Get the end LSN of that record to determine
+	 * which logical slots are affected by it.
+	 */
+	if (possible_causes & RS_INVAL_WAL_LEVEL)
+	{
+		Assert(InRecovery);
+		disabledLSN = GetCurrentReplayRecPtr(NULL);
+	}
 
 restart:
 	found_valid_logicalslot = false;
@@ -2274,7 +2298,8 @@ restart:
 		}
 
 		if (InvalidatePossiblyObsoleteSlot(possible_causes, s, oldestLSN,
-										   dboid, snapshotConflictHorizon,
+										   disabledLSN, dboid,
+										   snapshotConflictHorizon,
 										   &released_lock))
 		{
 			Assert(released_lock);

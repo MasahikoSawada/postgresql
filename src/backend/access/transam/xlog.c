@@ -9706,7 +9706,8 @@ xlog_redo(XLogReaderState *record)
 			{
 				/*
 				 * Invalidate logical slots if we are in hot standby and the
-				 * primary disabled logical decoding.
+				 * primary disabled logical decoding. Slots that don't require
+				 * WAL older than this record are not affected.
 				 */
 				InvalidateObsoleteReplicationSlots(RS_INVAL_WAL_LEVEL,
 												   0, InvalidOid,
