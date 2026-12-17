@@ -61,6 +61,27 @@ typedef enum CopyFormat
 } CopyFormat;
 
 /*
+ * Flags for the COPY options, to track the options that are given.
+ */
+#define COPY_OPTION_FORMAT				0x00000001
+#define COPY_OPTION_FREEZE				0x00000002
+#define COPY_OPTION_DELIMITER			0x00000004
+#define COPY_OPTION_NULL				0x00000008
+#define COPY_OPTION_DEFAULT				0x00000010
+#define COPY_OPTION_HEADER				0x00000020
+#define COPY_OPTION_QUOTE				0x00000040
+#define COPY_OPTION_ESCAPE				0x00000080
+#define COPY_OPTION_FORCE_QUOTE			0x00000100
+#define COPY_OPTION_FORCE_NOT_NULL		0x00000200
+#define COPY_OPTION_FORCE_NULL			0x00000400
+#define COPY_OPTION_CONVERT_SELECTIVELY	0x00000800
+#define COPY_OPTION_ENCODING			0x00001000
+#define COPY_OPTION_FORCE_ARRAY			0x00002000
+#define COPY_OPTION_ON_ERROR			0x00004000
+#define COPY_OPTION_LOG_VERBOSITY		0x00008000
+#define COPY_OPTION_REJECT_LIMIT		0x00010000
+
+/*
  * A struct to hold COPY options, in a parsed form. All of these are related
  * to formatting, except for 'freeze', which doesn't really belong here, but
  * it's expedient to parse it along with all the other options.

@@ -41,6 +41,9 @@
 #include "utils/rel.h"
 #include "utils/rls.h"
 
+/* check if the 'val' has 'bits' set */
+#define IsSet(val, bits)  (((val) & (bits)) == (bits))
+
 /*
  *	 DoCopy executes the SQL COPY statement
  *
@@ -585,13 +588,7 @@ ProcessCopyOptions(ParseState *pstate,
 				   bool is_from,
 				   List *options)
 {
-	bool		format_specified = false;
-	bool		freeze_specified = false;
-	bool		header_specified = false;
-	bool		on_error_specified = false;
-	bool		log_verbosity_specified = false;
-	bool		reject_limit_specified = false;
-	bool		force_array_specified = false;
+	uint32		specified = 0;	/* COPY_OPTION_* flags of the given options */
 	ListCell   *option;
 
 	/* Support external use for option sanity checking */
@@ -611,9 +608,9 @@ ProcessCopyOptions(ParseState *pstate,
 		{
 			char	   *fmt = defGetString(defel);
 
-			if (format_specified)
+			if (IsSet(specified, COPY_OPTION_FORMAT))
 				errorConflictingDefElem(defel, pstate);
-			format_specified = true;
+			specified |= COPY_OPTION_FORMAT;
 			if (strcmp(fmt, "text") == 0)
 				opts_out->format = COPY_FORMAT_TEXT;
 			else if (strcmp(fmt, "csv") == 0)
@@ -630,52 +627,58 @@ ProcessCopyOptions(ParseState *pstate,
 		}
 		else if (strcmp(defel->defname, "freeze") == 0)
 		{
-			if (freeze_specified)
+			if (IsSet(specified, COPY_OPTION_FREEZE))
 				errorConflictingDefElem(defel, pstate);
-			freeze_specified = true;
+			specified |= COPY_OPTION_FREEZE;
 			opts_out->freeze = defGetBoolean(defel);
 		}
 		else if (strcmp(defel->defname, "delimiter") == 0)
 		{
-			if (opts_out->delim)
+			if (IsSet(specified, COPY_OPTION_DELIMITER))
 				errorConflictingDefElem(defel, pstate);
+			specified |= COPY_OPTION_DELIMITER;
 			opts_out->delim = defGetString(defel);
 		}
 		else if (strcmp(defel->defname, "null") == 0)
 		{
-			if (opts_out->null_print)
+			if (IsSet(specified, COPY_OPTION_NULL))
 				errorConflictingDefElem(defel, pstate);
+			specified |= COPY_OPTION_NULL;
 			opts_out->null_print = defGetString(defel);
 		}
 		else if (strcmp(defel->defname, "default") == 0)
 		{
-			if (opts_out->default_print)
+			if (IsSet(specified, COPY_OPTION_DEFAULT))
 				errorConflictingDefElem(defel, pstate);
+			specified |= COPY_OPTION_DEFAULT;
 			opts_out->default_print = defGetString(defel);
 		}
 		else if (strcmp(defel->defname, "header") == 0)
 		{
-			if (header_specified)
+			if (IsSet(specified, COPY_OPTION_HEADER))
 				errorConflictingDefElem(defel, pstate);
-			header_specified = true;
+			specified |= COPY_OPTION_HEADER;
 			opts_out->header_line = defGetCopyHeaderOption(defel, is_from);
 		}
 		else if (strcmp(defel->defname, "quote") == 0)
 		{
-			if (opts_out->quote)
+			if (IsSet(specified, COPY_OPTION_QUOTE))
 				errorConflictingDefElem(defel, pstate);
+			specified |= COPY_OPTION_QUOTE;
 			opts_out->quote = defGetString(defel);
 		}
 		else if (strcmp(defel->defname, "escape") == 0)
 		{
-			if (opts_out->escape)
+			if (IsSet(specified, COPY_OPTION_ESCAPE))
 				errorConflictingDefElem(defel, pstate);
+			specified |= COPY_OPTION_ESCAPE;
 			opts_out->escape = defGetString(defel);
 		}
 		else if (strcmp(defel->defname, "force_quote") == 0)
 		{
-			if (opts_out->force_quote || opts_out->force_quote_all)
+			if (IsSet(specified, COPY_OPTION_FORCE_QUOTE))
 				errorConflictingDefElem(defel, pstate);
+			specified |= COPY_OPTION_FORCE_QUOTE;
 			if (defel->arg && IsA(defel->arg, A_Star))
 				opts_out->force_quote_all = true;
 			else if (defel->arg && IsA(defel->arg, List))
@@ -689,8 +692,9 @@ ProcessCopyOptions(ParseState *pstate,
 		}
 		else if (strcmp(defel->defname, "force_not_null") == 0)
 		{
-			if (opts_out->force_notnull || opts_out->force_notnull_all)
+			if (IsSet(specified, COPY_OPTION_FORCE_NOT_NULL))
 				errorConflictingDefElem(defel, pstate);
+			specified |= COPY_OPTION_FORCE_NOT_NULL;
 			if (defel->arg && IsA(defel->arg, A_Star))
 				opts_out->force_notnull_all = true;
 			else if (defel->arg && IsA(defel->arg, List))
@@ -704,8 +708,9 @@ ProcessCopyOptions(ParseState *pstate,
 		}
 		else if (strcmp(defel->defname, "force_null") == 0)
 		{
-			if (opts_out->force_null || opts_out->force_null_all)
+			if (IsSet(specified, COPY_OPTION_FORCE_NULL))
 				errorConflictingDefElem(defel, pstate);
+			specified |= COPY_OPTION_FORCE_NULL;
 			if (defel->arg && IsA(defel->arg, A_Star))
 				opts_out->force_null_all = true;
 			else if (defel->arg && IsA(defel->arg, List))
@@ -724,8 +729,9 @@ ProcessCopyOptions(ParseState *pstate,
 			 * named columns to binary form, storing the rest as NULLs. It's
 			 * allowed for the column list to be NIL.
 			 */
-			if (opts_out->convert_selectively)
+			if (IsSet(specified, COPY_OPTION_CONVERT_SELECTIVELY))
 				errorConflictingDefElem(defel, pstate);
+			specified |= COPY_OPTION_CONVERT_SELECTIVELY;
 			opts_out->convert_selectively = true;
 			if (defel->arg == NULL || IsA(defel->arg, List))
 				opts_out->convert_select = castNode(List, defel->arg);
@@ -738,8 +744,9 @@ ProcessCopyOptions(ParseState *pstate,
 		}
 		else if (strcmp(defel->defname, "encoding") == 0)
 		{
-			if (opts_out->file_encoding >= 0)
+			if (IsSet(specified, COPY_OPTION_ENCODING))
 				errorConflictingDefElem(defel, pstate);
+			specified |= COPY_OPTION_ENCODING;
 			opts_out->file_encoding = pg_char_to_encoding(defGetString(defel));
 			if (opts_out->file_encoding < 0)
 				ereport(ERROR,
@@ -750,30 +757,30 @@ ProcessCopyOptions(ParseState *pstate,
 		}
 		else if (strcmp(defel->defname, "force_array") == 0)
 		{
-			if (force_array_specified)
+			if (IsSet(specified, COPY_OPTION_FORCE_ARRAY))
 				errorConflictingDefElem(defel, pstate);
-			force_array_specified = true;
+			specified |= COPY_OPTION_FORCE_ARRAY;
 			opts_out->force_array = defGetBoolean(defel);
 		}
 		else if (strcmp(defel->defname, "on_error") == 0)
 		{
-			if (on_error_specified)
+			if (IsSet(specified, COPY_OPTION_ON_ERROR))
 				errorConflictingDefElem(defel, pstate);
-			on_error_specified = true;
+			specified |= COPY_OPTION_ON_ERROR;
 			opts_out->on_error = defGetCopyOnErrorChoice(defel, pstate, is_from);
 		}
 		else if (strcmp(defel->defname, "log_verbosity") == 0)
 		{
-			if (log_verbosity_specified)
+			if (IsSet(specified, COPY_OPTION_LOG_VERBOSITY))
 				errorConflictingDefElem(defel, pstate);
-			log_verbosity_specified = true;
+			specified |= COPY_OPTION_LOG_VERBOSITY;
 			opts_out->log_verbosity = defGetCopyLogVerbosityChoice(defel, pstate);
 		}
 		else if (strcmp(defel->defname, "reject_limit") == 0)
 		{
-			if (reject_limit_specified)
+			if (IsSet(specified, COPY_OPTION_REJECT_LIMIT))
 				errorConflictingDefElem(defel, pstate);
-			reject_limit_specified = true;
+			specified |= COPY_OPTION_REJECT_LIMIT;
 			opts_out->reject_limit = defGetCopyRejectLimitOption(defel);
 		}
 		else
