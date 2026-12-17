@@ -23,6 +23,7 @@
 #include "access/xact.h"
 #include "catalog/pg_authid.h"
 #include "commands/copy.h"
+#include "commands/copyapi.h"
 #include "commands/defrem.h"
 #include "executor/executor.h"
 #include "mb/pg_wchar.h"
@@ -43,6 +44,16 @@
 
 /* check if the 'val' has 'bits' set */
 #define IsSet(val, bits)  (((val) & (bits)) == (bits))
+
+/*
+ * The COPY options that core implements for every format, custom formats
+ * included.  A custom format gets any other option only if it accepts it; see
+ * ProcessCustomFormatOptions().
+ */
+#define COPY_CORE_OPTIONS \
+	(COPY_OPTION_FORMAT | COPY_OPTION_FREEZE | COPY_OPTION_ENCODING | \
+	 COPY_OPTION_CONVERT_SELECTIVELY | COPY_OPTION_ON_ERROR | \
+	 COPY_OPTION_LOG_VERBOSITY)
 
 /*
  *	 DoCopy executes the SQL COPY statement
@@ -567,6 +578,143 @@ defGetCopyLogVerbosityChoice(DefElem *def, ParseState *pstate)
 }
 
 /*
+ * Set *format to the built-in COPY format named 'name', or return false if
+ * there is none.  RegisterCopyCustomFormat() also uses this, to keep custom
+ * formats from taking these names.
+ */
+bool
+GetBuiltinCopyFormat(const char *name, CopyFormat *format)
+{
+	if (strcmp(name, "text") == 0)
+		*format = COPY_FORMAT_TEXT;
+	else if (strcmp(name, "csv") == 0)
+		*format = COPY_FORMAT_CSV;
+	else if (strcmp(name, "binary") == 0)
+		*format = COPY_FORMAT_BINARY;
+	else if (strcmp(name, "json") == 0)
+		*format = COPY_FORMAT_JSON;
+	else
+		return false;
+
+	return true;
+}
+
+/*
+ * Check that FORCE_QUOTE is used only in COPY TO, and FORCE_NOT_NULL and
+ * FORCE_NULL only in COPY FROM.  Core sets up their column lists only in that
+ * direction, so this applies to a custom format that accepts them too.
+ */
+static void
+CheckCopyForceOptions(const CopyFormatOptions *opts, bool is_from)
+{
+	if ((opts->force_quote || opts->force_quote_all) && is_from)
+		ereport(ERROR,
+				(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+		/*- translator: first %s is the name of a COPY option, e.g. ON_ERROR,
+		 second %s is a COPY with direction, e.g. COPY TO */
+				 errmsg("COPY %s cannot be used with %s", "FORCE_QUOTE",
+						"COPY FROM")));
+
+	if ((opts->force_notnull != NIL || opts->force_notnull_all) && !is_from)
+		ereport(ERROR,
+				(errcode(ERRCODE_INVALID_PARAMETER_VALUE),
+				 errmsg("COPY %s cannot be used with %s", "FORCE_NOT_NULL",
+						"COPY TO")));
+
+	if ((opts->force_null != NIL || opts->force_null_all) && !is_from)
+		ereport(ERROR,
+				(errcode(ERRCODE_INVALID_PARAMETER_VALUE),
+				 errmsg("COPY %s cannot be used with %s", "FORCE_NULL",
+						"COPY TO")));
+}
+
+/*
+ * Process the options for a custom format, once core has parsed them.  The
+ * options of the built-in formats that the format doesn't accept are
+ * rejected, rather than ignored silently.
+ */
+static void
+ProcessCustomFormatOptions(CopyFormatOptions *opts_out, bool is_from)
+{
+	const CopyCustomFormatEntry *entry = opts_out->custom_format_entry;
+	uint32		rejected;
+	const char *error_opt = NULL;
+
+	if (is_from ? entry->from_routine == NULL : entry->to_routine == NULL)
+		ereport(ERROR,
+				(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+		/*- translator: first %s is the name of a COPY format, second %s is a
+		 COPY with direction, e.g. COPY TO */
+				 errmsg("COPY format \"%s\" cannot be used with %s",
+						entry->name, is_from ? "COPY FROM" : "COPY TO")));
+
+	/*
+	 * Core doesn't convert the fields of a custom format, so it can't
+	 * implement ON_ERROR for it, nor DEFAULT and REJECT_LIMIT, which are
+	 * rejected below with the options that the format doesn't accept.
+	 */
+	if (opts_out->on_error != COPY_ON_ERROR_STOP)
+		ereport(ERROR,
+				(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+				 errmsg("only ON_ERROR STOP is allowed with format \"%s\"",
+						entry->name)));
+
+	if (opts_out->freeze && !is_from)
+		ereport(ERROR,
+				(errcode(ERRCODE_INVALID_PARAMETER_VALUE),
+				 errmsg("COPY %s cannot be used with %s", "FREEZE",
+						"COPY TO")));
+
+	if (opts_out->null_print)
+		opts_out->null_print_len = strlen(opts_out->null_print);
+
+	/*
+	 * Reject the options that the format doesn't accept, unless core
+	 * implements them.  An option that core gets later is then rejected until
+	 * the format accepts it.
+	 */
+	rejected = opts_out->specified_opts &
+		~(COPY_CORE_OPTIONS | entry->accept_options);
+	if (IsSet(rejected, COPY_OPTION_DELIMITER))
+		error_opt = "DELIMITER";
+	else if (IsSet(rejected, COPY_OPTION_NULL))
+		error_opt = "NULL";
+	else if (IsSet(rejected, COPY_OPTION_HEADER))
+		error_opt = "HEADER";
+	else if (IsSet(rejected, COPY_OPTION_QUOTE))
+		error_opt = "QUOTE";
+	else if (IsSet(rejected, COPY_OPTION_ESCAPE))
+		error_opt = "ESCAPE";
+	else if (IsSet(rejected, COPY_OPTION_FORCE_QUOTE))
+		error_opt = "FORCE_QUOTE";
+	else if (IsSet(rejected, COPY_OPTION_FORCE_NOT_NULL))
+		error_opt = "FORCE_NOT_NULL";
+	else if (IsSet(rejected, COPY_OPTION_FORCE_NULL))
+		error_opt = "FORCE_NULL";
+	else if (IsSet(rejected, COPY_OPTION_FORCE_ARRAY))
+		error_opt = "FORCE_ARRAY";
+	else if (IsSet(rejected, COPY_OPTION_DEFAULT))
+		error_opt = "DEFAULT";
+	else if (IsSet(rejected, COPY_OPTION_REJECT_LIMIT))
+		error_opt = "REJECT_LIMIT";
+	else if (rejected != 0)
+		elog(ERROR, "unrecognized COPY option flags 0x%x", rejected);
+
+	if (error_opt)
+		ereport(ERROR,
+				(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+		/*- translator: first %s is the name of a COPY option, e.g. NULL,
+		 second %s is the name of a COPY format */
+				 errmsg("COPY %s cannot be used with format \"%s\"",
+						error_opt, entry->name)));
+
+	CheckCopyForceOptions(opts_out, is_from);
+
+	if (entry->validate_fn != NULL)
+		entry->validate_fn(opts_out, is_from);
+}
+
+/*
  * Process the statement option list for COPY.
  *
  * Scan the options list (a list of DefElem) and transpose the information
@@ -611,19 +759,16 @@ ProcessCopyOptions(ParseState *pstate,
 			if (IsSet(specified, COPY_OPTION_FORMAT))
 				errorConflictingDefElem(defel, pstate);
 			specified |= COPY_OPTION_FORMAT;
-			if (strcmp(fmt, "text") == 0)
-				opts_out->format = COPY_FORMAT_TEXT;
-			else if (strcmp(fmt, "csv") == 0)
-				opts_out->format = COPY_FORMAT_CSV;
-			else if (strcmp(fmt, "binary") == 0)
-				opts_out->format = COPY_FORMAT_BINARY;
-			else if (strcmp(fmt, "json") == 0)
-				opts_out->format = COPY_FORMAT_JSON;
-			else
-				ereport(ERROR,
-						(errcode(ERRCODE_INVALID_PARAMETER_VALUE),
-						 errmsg("COPY format \"%s\" not recognized", fmt),
-						 parser_errposition(pstate, defel->location)));
+			if (!GetBuiltinCopyFormat(fmt, &opts_out->format))
+			{
+				opts_out->custom_format_entry = GetCopyCustomFormatEntry(fmt);
+				if (opts_out->custom_format_entry == NULL)
+					ereport(ERROR,
+							(errcode(ERRCODE_INVALID_PARAMETER_VALUE),
+							 errmsg("COPY format \"%s\" not recognized", fmt),
+							 parser_errposition(pstate, defel->location)));
+				opts_out->format = COPY_FORMAT_CUSTOM;
+			}
 		}
 		else if (strcmp(defel->defname, "freeze") == 0)
 		{
@@ -791,6 +936,19 @@ ProcessCopyOptions(ParseState *pstate,
 					 parser_errposition(pstate, defel->location)));
 	}
 
+	opts_out->specified_opts = specified;
+
+	/*
+	 * A custom format gives the options their meaning by itself, so the
+	 * defaults and checks for the built-in formats below don't apply to it,
+	 * except the ones that ProcessCustomFormatOptions() makes too.
+	 */
+	if (opts_out->format == COPY_FORMAT_CUSTOM)
+	{
+		ProcessCustomFormatOptions(opts_out, is_from);
+		return;
+	}
+
 	/*
 	 * Check for incompatible options (must do these three before inserting
 	 * defaults)
@@ -931,13 +1089,6 @@ ProcessCopyOptions(ParseState *pstate,
 				(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
 		/*- translator: %s is the name of a COPY option, e.g. ON_ERROR */
 				 errmsg("COPY %s requires CSV mode", "FORCE_QUOTE")));
-	if ((opts_out->force_quote || opts_out->force_quote_all) && is_from)
-		ereport(ERROR,
-				(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
-		/*- translator: first %s is the name of a COPY option, e.g. ON_ERROR,
-		 second %s is a COPY with direction, e.g. COPY TO */
-				 errmsg("COPY %s cannot be used with %s", "FORCE_QUOTE",
-						"COPY FROM")));
 
 	/* Check force_notnull */
 	if (opts_out->format != COPY_FORMAT_CSV && (opts_out->force_notnull != NIL ||
@@ -946,14 +1097,6 @@ ProcessCopyOptions(ParseState *pstate,
 				(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
 		/*- translator: %s is the name of a COPY option, e.g. ON_ERROR */
 				 errmsg("COPY %s requires CSV mode", "FORCE_NOT_NULL")));
-	if ((opts_out->force_notnull != NIL || opts_out->force_notnull_all) &&
-		!is_from)
-		ereport(ERROR,
-				(errcode(ERRCODE_INVALID_PARAMETER_VALUE),
-		/*- translator: first %s is the name of a COPY option, e.g. ON_ERROR,
-		 second %s is a COPY with direction, e.g. COPY TO */
-				 errmsg("COPY %s cannot be used with %s", "FORCE_NOT_NULL",
-						"COPY TO")));
 
 	/* Check force_null */
 	if (opts_out->format != COPY_FORMAT_CSV && (opts_out->force_null != NIL ||
@@ -963,14 +1106,7 @@ ProcessCopyOptions(ParseState *pstate,
 		/*- translator: %s is the name of a COPY option, e.g. ON_ERROR */
 				 errmsg("COPY %s requires CSV mode", "FORCE_NULL")));
 
-	if ((opts_out->force_null != NIL || opts_out->force_null_all) &&
-		!is_from)
-		ereport(ERROR,
-				(errcode(ERRCODE_INVALID_PARAMETER_VALUE),
-		/*- translator: first %s is the name of a COPY option, e.g. ON_ERROR,
-		 second %s is a COPY with direction, e.g. COPY TO */
-				 errmsg("COPY %s cannot be used with %s", "FORCE_NULL",
-						"COPY TO")));
+	CheckCopyForceOptions(opts_out, is_from);
 
 	/* Don't allow the delimiter to appear in the null string. */
 	if (strchr(opts_out->null_print, opts_out->delim[0]) != NULL)

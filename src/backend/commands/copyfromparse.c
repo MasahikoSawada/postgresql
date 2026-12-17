@@ -156,6 +156,8 @@ static pg_always_inline bool CopyFromTextLikeOneRow(CopyFromState cstate,
 													Datum *values,
 													bool *nulls,
 													bool is_csv);
+static bool CopyFromCustomOneRow(CopyFromState cstate, ExprContext *econtext,
+								 Datum *values, bool *nulls);
 static pg_always_inline bool NextCopyFromRawFieldsInternal(CopyFromState cstate,
 														   char ***fields,
 														   int *nfields,
@@ -175,8 +177,14 @@ ReceiveCopyBegin(CopyFromState cstate)
 {
 	StringInfoData buf;
 	int			natts = list_length(cstate->attnumlist);
-	int16		format = (cstate->opts.format == COPY_FORMAT_BINARY ? 1 : 0);
+	int16		format;
 	int			i;
+
+	/* As in SendCopyBegin(), a custom format declares the data format */
+	if (cstate->opts.format == COPY_FORMAT_CUSTOM)
+		format = cstate->opts.custom_format_entry->binary ? 1 : 0;
+	else
+		format = (cstate->opts.format == COPY_FORMAT_BINARY ? 1 : 0);
 
 	pq_beginmessage(&buf, PqMsg_CopyInResponse);
 	pq_sendbyte(&buf, format);	/* overall format */
@@ -928,7 +936,12 @@ NextCopyFrom(CopyFromState cstate, ExprContext *econtext,
 	MemSet(cstate->defaults, false, num_phys_attrs * sizeof(bool));
 
 	/* Get one row from source */
-	if (!cstate->routine->CopyFromOneRow(cstate, econtext, values, nulls))
+	if (cstate->opts.format == COPY_FORMAT_CUSTOM)
+	{
+		if (!CopyFromCustomOneRow(cstate, econtext, values, nulls))
+			return false;
+	}
+	else if (!cstate->routine->CopyFromOneRow(cstate, econtext, values, nulls))
 		return false;
 
 	/*
@@ -966,6 +979,60 @@ CopyFromCSVOneRow(CopyFromState cstate, ExprContext *econtext, Datum *values,
 				  bool *nulls)
 {
 	return CopyFromTextLikeOneRow(cstate, econtext, values, nulls, true);
+}
+
+/*
+ * Read one row with the per-row callback of a custom format.
+ */
+static bool
+CopyFromCustomOneRow(CopyFromState cstate, ExprContext *econtext,
+					 Datum *values, bool *nulls)
+{
+	char		dummy;
+
+	/*
+	 * Count the records for the line number in the error context, as the
+	 * binary format does.
+	 */
+	cstate->cur_lineno++;
+
+	if (cstate->routine->CopyFromOneRow(cstate, econtext, values, nulls))
+	{
+		/*
+		 * Reset the attributes that aren't in the column list, in case the
+		 * format has set them.  The user may have no privileges for them, and
+		 * the caller fills in their defaults.
+		 */
+		if (cstate->unlisted_attrs != NULL)
+		{
+			int			natts = RelationGetDescr(cstate->rel)->natts;
+
+			for (int i = 0; i < natts; i++)
+			{
+				if (cstate->unlisted_attrs[i])
+				{
+					values[i] = (Datum) 0;
+					nulls[i] = true;
+				}
+			}
+		}
+
+		return true;
+	}
+
+	/*
+	 * The format found the end of its data.  Unless it has also seen the end
+	 * of the input, complain about any data that follows, as the binary
+	 * format does after its end marker.  In COPY FROM STDIN, this ensures
+	 * that we handle CopyFail correctly if the client sends it after the
+	 * data.
+	 */
+	if (!cstate->raw_reached_eof && CopyGetData(cstate, &dummy, 1, 1) > 0)
+		ereport(ERROR,
+				(errcode(ERRCODE_BAD_COPY_FILE_FORMAT),
+				 errmsg("received copy data after end of data")));
+
+	return false;
 }
 
 /*

@@ -158,7 +158,9 @@ static const CopyFromRoutine CopyFromRoutineBinary = {
 static const CopyFromRoutine *
 CopyFromGetRoutine(const CopyFormatOptions *opts)
 {
-	if (opts->format == COPY_FORMAT_CSV)
+	if (opts->format == COPY_FORMAT_CUSTOM)
+		return opts->custom_format_entry->from_routine;
+	else if (opts->format == COPY_FORMAT_CSV)
 		return &CopyFromRoutineCSV;
 	else if (opts->format == COPY_FORMAT_BINARY)
 		return &CopyFromRoutineBinary;
@@ -1791,10 +1793,24 @@ BeginCopyFrom(ParseState *pstate,
 		if (att->attisdropped)
 			continue;
 
+		/*
+		 * A custom format may set only the attributes in the column list,
+		 * which are the ones the user has privileges for.  Note the others,
+		 * so that CopyFromCustomOneRow() can reset them.
+		 */
+		if (cstate->opts.format == COPY_FORMAT_CUSTOM &&
+			!list_member_int(cstate->attnumlist, attnum))
+		{
+			if (cstate->unlisted_attrs == NULL)
+				cstate->unlisted_attrs = palloc0_array(bool, num_phys_attrs);
+			cstate->unlisted_attrs[attnum - 1] = true;
+		}
+
 		/* Fetch the input function and typioparam info */
-		cstate->routine->CopyFromInFunc(cstate, att->atttypid,
-										&in_functions[attnum - 1],
-										&typioparams[attnum - 1]);
+		if (cstate->routine->CopyFromInFunc != NULL)
+			cstate->routine->CopyFromInFunc(cstate, att->atttypid,
+											&in_functions[attnum - 1],
+											&typioparams[attnum - 1]);
 
 		/* Get default info if available */
 		defexprs[attnum - 1] = NULL;

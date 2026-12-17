@@ -541,6 +541,7 @@ ConvProcInfo
 ConversionLocation
 ConvertRowtypeExpr
 CookedConstraint
+CopyCustomFormatEntry
 CopyDest
 CopyFormat
 CopyFormatOptions
@@ -3348,6 +3349,7 @@ VacuumParams
 VacuumRelation
 VacuumStmt
 ValidIOData
+ValidateCopyOptionsFn
 ValidateIndexState
 ValidatorModuleResult
 ValidatorModuleState

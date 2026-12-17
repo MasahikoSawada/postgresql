@@ -14,11 +14,17 @@
 #ifndef COPYAPI_H
 #define COPYAPI_H
 
+#include "commands/copy_state.h"
 #include "commands/copy.h"
 
 /*
  * API structure for a COPY TO format implementation. Note this must be
  * allocated in a server-lifetime manner, typically as a static const struct.
+ *
+ * A custom format can keep its own state for the COPY in
+ * cstate->format_private.  It allocates the state in cstate->copycontext,
+ * since CopyToOneRow is called in a memory context that is reset for each
+ * row.  CopyToEnd isn't called if an error aborts the COPY.
  */
 typedef struct CopyToRoutine
 {
@@ -30,6 +36,9 @@ typedef struct CopyToRoutine
 	 * the output function.
 	 *
 	 * 'atttypid' is the OID of data type used by the relation's attribute.
+	 *
+	 * 'finfo' points to cstate->out_functions[attnum - 1].  A custom format
+	 * can leave this callback NULL.
 	 */
 	void		(*CopyToOutFunc) (CopyToState cstate, Oid atttypid,
 								  FmgrInfo *finfo);
@@ -45,6 +54,10 @@ typedef struct CopyToRoutine
 
 	/*
 	 * Write one row stored in 'slot' to the destination.
+	 *
+	 * The slot has all the attributes of the relation, but a custom format
+	 * writes only the ones in cstate->attnumlist.  The user may have no
+	 * privileges for the others.
 	 */
 	void		(*CopyToOneRow) (CopyToState cstate, TupleTableSlot *slot);
 
@@ -57,6 +70,11 @@ typedef struct CopyToRoutine
 /*
  * API structure for a COPY FROM format implementation. Note this must be
  * allocated in a server-lifetime manner, typically as a static const struct.
+ *
+ * A custom format can keep its own state for the COPY in
+ * cstate->format_private.  It allocates the state in cstate->copycontext,
+ * since CopyFromOneRow is called in a memory context that is reset for each
+ * row.  CopyFromEnd isn't called if an error aborts the COPY.
  */
 typedef struct CopyFromRoutine
 {
@@ -70,6 +88,10 @@ typedef struct CopyFromRoutine
 	 * 'typioparam' can be optionally filled to define the OID of the type to
 	 * pass to the input function.'atttypid' is the OID of data type used by
 	 * the relation's attribute.
+	 *
+	 * 'finfo' and 'typioparam' point to cstate->in_functions[attnum - 1] and
+	 * cstate->typioparams[attnum - 1].  A custom format can leave this
+	 * callback NULL.
 	 */
 	void		(*CopyFromInFunc) (CopyFromState cstate, Oid atttypid,
 								   FmgrInfo *finfo, Oid *typioparam);
@@ -87,11 +109,25 @@ typedef struct CopyFromRoutine
 	/*
 	 * Read one row from the source and fill *values and *nulls.
 	 *
+	 * The arrays have an element for each attribute of the relation, and are
+	 * initialized to null.  The callback sets the attributes in
+	 * cstate->attnumlist.  Core resets the others, which the user may have no
+	 * privileges for, and fills in their default values.
+	 *
 	 * 'econtext' is used to evaluate default expression for each column that
 	 * is either not read from the file or is using the DEFAULT option of COPY
 	 * FROM. It is NULL if no default values are used.
 	 *
 	 * Returns false if there are no more tuples to read.
+	 *
+	 * A custom format must return values that are valid for the attributes,
+	 * including the typmod and the domain constraints, which core doesn't
+	 * check.  The type's input or receive function applies them when called
+	 * with the typmod.
+	 *
+	 * Once a custom format returns false, core reports an error if more input
+	 * follows, as the binary format does after its end marker, so that a
+	 * CopyFail message that the client sends after the data aborts the COPY.
 	 */
 	bool		(*CopyFromOneRow) (CopyFromState cstate, ExprContext *econtext,
 								   Datum *values, bool *nulls);
@@ -101,5 +137,57 @@ typedef struct CopyFromRoutine
 	 */
 	void		(*CopyFromEnd) (CopyFromState cstate);
 } CopyFromRoutine;
+
+/*
+ * Optional callback to validate the options of a custom format as a whole,
+ * called once all the options have been processed.
+ *
+ * Core sets the options of the built-in formats, such as DELIMITER and NULL,
+ * only if they are given, and records the ones given in opts->specified_opts,
+ * which also tells HEADER false from no HEADER option.  The format gives its
+ * own meaning to the ones in its accept_options, and checks them here.  Core
+ * rejects the others, as well as DEFAULT and ON_ERROR, and checks only what
+ * doesn't depend on the format, such as the direction of FORCE_QUOTE.  A
+ * callback that sets opts->null_print sets opts->null_print_len too.
+ *
+ * What the callback sets in 'opts' is allocated in the current memory
+ * context, which is cstate->copycontext for a COPY.
+ */
+typedef void (*ValidateCopyOptionsFn) (CopyFormatOptions *opts, bool is_from);
+
+/*
+ * The COPY_OPTION_* flags (see copy.h) of the options of the built-in formats
+ * that a custom format can accept.  Core implements the other options by
+ * itself, or doesn't allow them with a custom format, such as DEFAULT.
+ */
+#define COPY_CUSTOM_FORMAT_OPTIONS \
+	(COPY_OPTION_DELIMITER | COPY_OPTION_NULL | COPY_OPTION_HEADER | \
+	 COPY_OPTION_QUOTE | COPY_OPTION_ESCAPE | COPY_OPTION_FORCE_QUOTE | \
+	 COPY_OPTION_FORCE_NOT_NULL | COPY_OPTION_FORCE_NULL | \
+	 COPY_OPTION_FORCE_ARRAY)
+
+/*
+ * Information about a custom format, passed to RegisterCopyCustomFormat().
+ * Core keeps a pointer to it, so it must be allocated in a server-lifetime
+ * manner, typically as a static const struct.
+ *
+ * accept_options is a bitmask of the flags in COPY_CUSTOM_FORMAT_OPTIONS for
+ * the options that the format accepts.  Core rejects the others, so a format
+ * written before a flag is added rejects the option too.
+ */
+typedef struct CopyCustomFormatEntry
+{
+	const char *name;			/* format name */
+	bool		binary;			/* use binary format in the COPY protocol? */
+	const CopyToRoutine *to_routine;	/* NULL if COPY TO isn't supported */
+	const CopyFromRoutine *from_routine;	/* NULL if COPY FROM isn't
+											 * supported */
+	uint32		accept_options; /* COPY_OPTION_* flags; see above */
+	ValidateCopyOptionsFn validate_fn;	/* optional */
+} CopyCustomFormatEntry;
+
+extern void RegisterCopyCustomFormat(const CopyCustomFormatEntry *entry);
+
+extern const CopyCustomFormatEntry *GetCopyCustomFormatEntry(const char *name);
 
 #endif							/* COPYAPI_H */

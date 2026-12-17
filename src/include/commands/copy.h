@@ -58,10 +58,13 @@ typedef enum CopyFormat
 	COPY_FORMAT_BINARY,
 	COPY_FORMAT_CSV,
 	COPY_FORMAT_JSON,
+	COPY_FORMAT_CUSTOM,			/* format provided by an extension */
 } CopyFormat;
 
 /*
- * Flags for the COPY options, to track the options that are given.
+ * Flags for the COPY options.  ProcessCopyOptions() uses them to track the
+ * options that are given, and a custom format uses them to declare the
+ * options of the built-in formats that it accepts; see copyapi.h.
  */
 #define COPY_OPTION_FORMAT				0x00000001
 #define COPY_OPTION_FREEZE				0x00000002
@@ -80,6 +83,12 @@ typedef enum CopyFormat
 #define COPY_OPTION_ON_ERROR			0x00004000
 #define COPY_OPTION_LOG_VERBOSITY		0x00008000
 #define COPY_OPTION_REJECT_LIMIT		0x00010000
+
+/*
+ * Full definitions live in commands/copyapi.h, which includes this header;
+ * CopyFormatOptions only needs to hold a pointer to the registered entry.
+ */
+struct CopyCustomFormatEntry;
 
 /*
  * A struct to hold COPY options, in a parsed form. All of these are related
@@ -118,6 +127,10 @@ typedef struct CopyFormatOptions
 	CopyLogVerbosityChoice log_verbosity;	/* verbosity of logged messages */
 	int64		reject_limit;	/* maximum tolerable number of errors */
 	List	   *convert_select; /* list of column names (can be NIL) */
+	uint32		specified_opts; /* COPY_OPTION_* flags of the options given */
+
+	/* Registered entry of the custom format; NULL for built-in formats */
+	const struct CopyCustomFormatEntry *custom_format_entry;
 } CopyFormatOptions;
 
 /* These are defined in copy_state.h */
@@ -132,6 +145,7 @@ extern void DoCopy(ParseState *pstate, const CopyStmt *stmt,
 				   uint64 *processed);
 
 extern void ProcessCopyOptions(ParseState *pstate, CopyFormatOptions *opts_out, bool is_from, List *options);
+extern bool GetBuiltinCopyFormat(const char *name, CopyFormat *format);
 extern CopyFromState BeginCopyFrom(ParseState *pstate, Relation rel, Node *whereClause,
 								   const char *filename,
 								   bool is_program, copy_data_source_cb data_source_cb, List *attnamelist, List *options);

@@ -44,9 +44,28 @@ typedef enum EolType
 /*
  * This struct contains all the state variables used throughout a COPY FROM
  * operation.
+ *
+ * The fields in the first section are available to extensions implementing a
+ * COPY format.  The others are internal to core and the built-in formats, and
+ * a format must not use them.
  */
 typedef struct CopyFromStateData
 {
+	/*
+	 * Fields available to extensions.  A format may set only format_private.
+	 */
+	Relation	rel;			/* relation to copy from */
+	List	   *attnumlist;		/* integer list of attnums to copy */
+	MemoryContext copycontext;	/* per-copy execution context */
+	void	   *format_private; /* custom format's own state */
+	FmgrInfo   *in_functions;	/* array of input functions for each attrs */
+	Oid		   *typioparams;	/* array of element types for in_functions */
+	CopyFormatOptions opts;
+
+	/*
+	 * Internal fields
+	 */
+
 	/* format routine */
 	const struct CopyFromRoutine *routine;
 
@@ -61,13 +80,10 @@ typedef struct CopyFromStateData
 	Oid			conversion_proc;	/* encoding conversion function */
 
 	/* parameters from the COPY command */
-	Relation	rel;			/* relation to copy from */
-	List	   *attnumlist;		/* integer list of attnums to copy */
 	char	   *filename;		/* filename, or NULL for STDIN */
 	bool		is_program;		/* is 'filename' a program to popen? */
 	copy_data_source_cb data_source_cb; /* function for reading data */
 
-	CopyFormatOptions opts;
 	bool	   *convert_select_flags;	/* per-column CSV/TEXT CS flags */
 	Node	   *whereClause;	/* WHERE condition (or NULL) */
 
@@ -81,12 +97,10 @@ typedef struct CopyFromStateData
 	/*
 	 * Working state
 	 */
-	MemoryContext copycontext;	/* per-copy execution context */
-
 	AttrNumber	num_defaults;	/* count of att that are missing and have
 								 * default value */
-	FmgrInfo   *in_functions;	/* array of input functions for each attrs */
-	Oid		   *typioparams;	/* array of element types for in_functions */
+	bool	   *unlisted_attrs; /* attributes that a custom format must not
+								 * set, or NULL if there are none */
 	ErrorSaveContext *escontext;	/* soft error trapped during in_functions
 									 * execution */
 	uint64		num_errors;		/* total number of rows which contained soft
@@ -205,9 +219,28 @@ typedef enum CopyDest
  * it's faster to make useless comparisons to trailing bytes than it is to
  * invoke pg_encoding_mblen() to skip over them. encoding_embeds_ascii is true
  * when we have to do it the hard way.
+ *
+ * As in CopyFromStateData, the fields in the first section are available to
+ * extensions implementing a COPY format.
  */
 typedef struct CopyToStateData
 {
+	/*
+	 * Fields available to extensions.  A format may set only format_private.
+	 * rel is NULL for COPY (query) TO, and for COPY TO of a table with
+	 * row-level security, which is run as a query.
+	 */
+	Relation	rel;			/* relation to copy to */
+	List	   *attnumlist;		/* integer list of attnums to copy */
+	MemoryContext copycontext;	/* per-copy execution context */
+	void	   *format_private; /* custom format's own state */
+	FmgrInfo   *out_functions;	/* lookup info for output functions */
+	CopyFormatOptions opts;
+
+	/*
+	 * Internal fields
+	 */
+
 	/* format-specific routines */
 	const struct CopyToRoutine *routine;
 
@@ -221,9 +254,7 @@ typedef struct CopyToStateData
 	bool		encoding_embeds_ascii;	/* ASCII can be non-first byte? */
 
 	/* parameters from the COPY command */
-	Relation	rel;			/* relation to copy to */
 	QueryDesc  *queryDesc;		/* executable query to copy from */
-	List	   *attnumlist;		/* integer list of attnums to copy */
 	char	   *filename;		/* filename, or NULL for STDOUT */
 	bool		is_program;		/* is 'filename' a program to popen? */
 	bool		json_row_delim_needed;	/* need delimiter before next row */
@@ -236,16 +267,12 @@ typedef struct CopyToStateData
 	bool	   *json_projnulls; /* pre-allocated projection nulls, or NULL */
 	copy_data_dest_cb data_dest_cb; /* function for writing data */
 
-	CopyFormatOptions opts;
 	Node	   *whereClause;	/* WHERE condition (or NULL) */
 	List	   *partitions;		/* OID list of partitions to copy data from */
 
 	/*
 	 * Working state
 	 */
-	MemoryContext copycontext;	/* per-copy execution context */
-
-	FmgrInfo   *out_functions;	/* lookup info for output functions */
 	MemoryContext rowcontext;	/* per-row evaluation context */
 	uint64		bytes_processed;	/* number of bytes processed so far */
 } CopyToStateData;

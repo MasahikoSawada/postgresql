@@ -23,6 +23,7 @@ OBJS = \
 	constraint.o \
 	conversioncmds.o \
 	copy.o \
+	copy_custom_format.o \
 	copyfrom.o \
 	copyfromparse.o \
 	copyto.o \
