@@ -141,8 +141,22 @@ typedef struct CopyFromRoutine
 } CopyFromRoutine;
 
 /*
+ * Optional callback to process an option of a custom format.  Core calls it
+ * for each option that it doesn't recognize, once it has parsed all of its
+ * own options.  The format keeps what it needs in opts->format_private_opts.
+ *
+ * Returns false if the option isn't the format's either, and core reports it
+ * as not recognized.  The callback reports an invalid value or a duplicate
+ * option by itself; see errorConflictingDefElem().  'pstate' can be NULL.
+ */
+typedef bool (*ProcessOneCopyOptionFn) (ParseState *pstate,
+										CopyFormatOptions *opts,
+										bool is_from, DefElem *option);
+
+/*
  * Optional callback to validate the options of a custom format as a whole,
- * called once all the options have been processed.
+ * called once all the options have been processed, even if no option of the
+ * format was given.
  *
  * Core sets the options of the built-in formats, such as DELIMITER and NULL,
  * only if they are given, and records the ones given in opts->specified_opts,
@@ -152,8 +166,9 @@ typedef struct CopyFromRoutine
  * doesn't depend on the format, such as the direction of FORCE_QUOTE.  A
  * callback that sets opts->null_print sets opts->null_print_len too.
  *
- * What the callback sets in 'opts' is allocated in the current memory
- * context, which is cstate->copycontext for a COPY.
+ * opts->format_private_opts and what the callback sets in 'opts' are
+ * allocated in the current memory context, which is cstate->copycontext for
+ * a COPY.
  */
 typedef void (*ValidateCopyOptionsFn) (CopyFormatOptions *opts, bool is_from);
 
@@ -185,6 +200,7 @@ typedef struct CopyCustomFormatEntry
 	const CopyFromRoutine *from_routine;	/* NULL if COPY FROM isn't
 											 * supported */
 	uint32		accept_options; /* COPY_OPTION_* flags; see above */
+	ProcessOneCopyOptionFn option_fn;	/* optional */
 	ValidateCopyOptionsFn validate_fn;	/* optional */
 } CopyCustomFormatEntry;
 

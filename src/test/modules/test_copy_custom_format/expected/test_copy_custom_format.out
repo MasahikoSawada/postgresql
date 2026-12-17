@@ -169,8 +169,8 @@ LINE 1: COPY copy_data TO stdout WITH (format 'text', format 'csv');
                                                       ^
 COPY copy_data TO stdout WITH (format 'test_binary_format');   -- ERROR: no COPY TO
 ERROR:  COPY format "test_binary_format" cannot be used with COPY TO
--- test_format accepts NULL for its NULL marker.  Core rejects the other
--- options of the text format.
+-- test_format accepts NULL for its NULL marker, and has an option of its own.
+-- Core rejects the other options of the text format.
 COPY copy_data TO stdout WITH (format 'test_format', null 'NULL');
 NOTICE:  CopyToStart: the number of attributes of table: 3, the number of attributes to output: 3
 NOTICE:  CopyToOneRow: the number of valid values: 3
@@ -190,10 +190,42 @@ SELECT * FROM copy_data_in WHERE a = 100;
  100 |   | 300
 (1 row)
 
+COPY copy_data TO stdout WITH (max_attributes 3, format 'test_format'); -- OK, FORMAT comes later
+NOTICE:  CopyToStart: the number of attributes of table: 3, the number of attributes to output: 3
+NOTICE:  CopyToOneRow: the number of valid values: 3
+1,2,3
+NOTICE:  CopyToOneRow: the number of valid values: 3
+12,34,56
+NOTICE:  CopyToOneRow: the number of valid values: 3
+123,456,789
+NOTICE:  CopyToOneRow: the number of valid values: 3
+null,null,null
+NOTICE:  CopyToEnd
+END
+COPY copy_data TO stdout WITH (format 'test_format', max_attributes 2); -- ERROR: 3 columns
+ERROR:  too many columns: 3, max_attributes is 2
+COPY copy_data_in FROM stdin WITH (format 'test_format', max_attributes 2); -- ERROR: 3 columns
+ERROR:  too many columns: 3, max_attributes is 2
+COPY copy_data TO stdout WITH (format 'test_format', max_attributes 0); -- ERROR
+ERROR:  "max_attributes" must be positive
+COPY copy_data TO stdout WITH (format 'test_format', max_attributes 'x'); -- ERROR
+ERROR:  max_attributes requires an integer value
+COPY copy_data TO stdout WITH (max_attributes 3, format 'test_format', max_attributes 3); -- ERROR
+ERROR:  conflicting or redundant options
+LINE 1: ...out WITH (max_attributes 3, format 'test_format', max_attrib...
+                                                             ^
 COPY copy_data TO stdout WITH (format 'test_format', bogus 1);         -- ERROR
 ERROR:  option "bogus" not recognized
 LINE 1: ...PY copy_data TO stdout WITH (format 'test_format', bogus 1);
                                                               ^
+COPY copy_data TO stdout WITH (format 'text', max_attributes 3);       -- ERROR: not a text option
+ERROR:  option "max_attributes" not recognized
+LINE 1: COPY copy_data TO stdout WITH (format 'text', max_attributes...
+                                                      ^
+COPY copy_data_in FROM stdin WITH (format 'test_binary_format', max_attributes 3); -- ERROR: no options of its own
+ERROR:  option "max_attributes" not recognized
+LINE 1: ..._in FROM stdin WITH (format 'test_binary_format', max_attrib...
+                                                             ^
 COPY copy_data TO stdout WITH (format 'test_format', delimiter ',');   -- ERROR
 ERROR:  COPY DELIMITER cannot be used with format "test_format"
 COPY copy_data TO stdout WITH (format 'test_format', quote '"');       -- ERROR

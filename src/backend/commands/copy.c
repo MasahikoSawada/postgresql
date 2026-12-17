@@ -629,12 +629,14 @@ CheckCopyForceOptions(const CopyFormatOptions *opts, bool is_from)
 }
 
 /*
- * Process the options for a custom format, once core has parsed them.  The
- * options of the built-in formats that the format doesn't accept are
- * rejected, rather than ignored silently.
+ * Process the options for a custom format, once core has parsed its own.
+ * 'format_options' are the options that core doesn't recognize, which are
+ * handed to the format.  The options of the built-in formats that the format
+ * doesn't accept are rejected, rather than ignored silently.
  */
 static void
-ProcessCustomFormatOptions(CopyFormatOptions *opts_out, bool is_from)
+ProcessCustomFormatOptions(ParseState *pstate, CopyFormatOptions *opts_out,
+						   bool is_from, List *format_options)
 {
 	const CopyCustomFormatEntry *entry = opts_out->custom_format_entry;
 	uint32		rejected;
@@ -647,6 +649,17 @@ ProcessCustomFormatOptions(CopyFormatOptions *opts_out, bool is_from)
 		 COPY with direction, e.g. COPY TO */
 				 errmsg("COPY format \"%s\" cannot be used with %s",
 						entry->name, is_from ? "COPY FROM" : "COPY TO")));
+
+	foreach_node(DefElem, defel, format_options)
+	{
+		if (entry->option_fn == NULL ||
+			!entry->option_fn(pstate, opts_out, is_from, defel))
+			ereport(ERROR,
+					(errcode(ERRCODE_SYNTAX_ERROR),
+					 errmsg("option \"%s\" not recognized",
+							defel->defname),
+					 parser_errposition(pstate, defel->location)));
+	}
 
 	/*
 	 * Core doesn't convert the fields of a custom format, so it can't
@@ -737,6 +750,7 @@ ProcessCopyOptions(ParseState *pstate,
 				   List *options)
 {
 	uint32		specified = 0;	/* COPY_OPTION_* flags of the given options */
+	List	   *format_options = NIL;
 	ListCell   *option;
 
 	/* Support external use for option sanity checking */
@@ -929,11 +943,13 @@ ProcessCopyOptions(ParseState *pstate,
 			opts_out->reject_limit = defGetCopyRejectLimitOption(defel);
 		}
 		else
-			ereport(ERROR,
-					(errcode(ERRCODE_SYNTAX_ERROR),
-					 errmsg("option \"%s\" not recognized",
-							defel->defname),
-					 parser_errposition(pstate, defel->location)));
+		{
+			/*
+			 * Not an option of core.  It may be an option of a custom format
+			 * that is given later in the list, so check it below.
+			 */
+			format_options = lappend(format_options, defel);
+		}
 	}
 
 	opts_out->specified_opts = specified;
@@ -945,8 +961,19 @@ ProcessCopyOptions(ParseState *pstate,
 	 */
 	if (opts_out->format == COPY_FORMAT_CUSTOM)
 	{
-		ProcessCustomFormatOptions(opts_out, is_from);
+		ProcessCustomFormatOptions(pstate, opts_out, is_from, format_options);
 		return;
+	}
+
+	if (format_options != NIL)
+	{
+		DefElem    *defel = linitial_node(DefElem, format_options);
+
+		ereport(ERROR,
+				(errcode(ERRCODE_SYNTAX_ERROR),
+				 errmsg("option \"%s\" not recognized",
+						defel->defname),
+				 parser_errposition(pstate, defel->location)));
 	}
 
 	/*

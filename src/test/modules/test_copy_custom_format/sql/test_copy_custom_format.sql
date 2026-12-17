@@ -90,14 +90,24 @@ COPY copy_data TO stdout WITH (format 'nonexistent');          -- ERROR: not rec
 COPY copy_data TO stdout WITH (format 'text', format 'csv');   -- ERROR: conflicting
 COPY copy_data TO stdout WITH (format 'test_binary_format');   -- ERROR: no COPY TO
 
--- test_format accepts NULL for its NULL marker.  Core rejects the other
--- options of the text format.
+-- test_format accepts NULL for its NULL marker, and has an option of its own.
+-- Core rejects the other options of the text format.
 COPY copy_data TO stdout WITH (format 'test_format', null 'NULL');
 COPY copy_data_in FROM stdin WITH (format 'test_format', null 'NULL');
 100,NULL,300
 \.
 SELECT * FROM copy_data_in WHERE a = 100;
+COPY copy_data TO stdout WITH (max_attributes 3, format 'test_format'); -- OK, FORMAT comes later
+COPY copy_data TO stdout WITH (format 'test_format', max_attributes 2); -- ERROR: 3 columns
+COPY copy_data_in FROM stdin WITH (format 'test_format', max_attributes 2); -- ERROR: 3 columns
+\.
+COPY copy_data TO stdout WITH (format 'test_format', max_attributes 0); -- ERROR
+COPY copy_data TO stdout WITH (format 'test_format', max_attributes 'x'); -- ERROR
+COPY copy_data TO stdout WITH (max_attributes 3, format 'test_format', max_attributes 3); -- ERROR
 COPY copy_data TO stdout WITH (format 'test_format', bogus 1);         -- ERROR
+COPY copy_data TO stdout WITH (format 'text', max_attributes 3);       -- ERROR: not a text option
+COPY copy_data_in FROM stdin WITH (format 'test_binary_format', max_attributes 3); -- ERROR: no options of its own
+\.
 COPY copy_data TO stdout WITH (format 'test_format', delimiter ',');   -- ERROR
 COPY copy_data TO stdout WITH (format 'test_format', quote '"');       -- ERROR
 COPY copy_data TO stdout WITH (format 'test_format', null 'a,b');      -- ERROR

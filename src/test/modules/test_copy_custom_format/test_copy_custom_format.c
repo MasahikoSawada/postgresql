@@ -15,6 +15,7 @@
 
 #include "catalog/pg_type.h"
 #include "commands/copyapi.h"
+#include "commands/defrem.h"
 #include "fmgr.h"
 #include "lib/stringinfo.h"
 #include "utils/lsyscache.h"
@@ -26,7 +27,8 @@ PG_MODULE_MAGIC;
  * test_format writes each row as a line of comma-separated values, with
  * "null" for a null value, followed by a line "END", and reads the same.  In
  * COPY FROM, the line "END" is optional.  It has core look up its I/O
- * functions.  It takes the NULL option for its NULL marker.
+ * functions.  It takes the NULL option for its NULL marker, and an option of
+ * its own, max_attributes, which limits the number of columns copied.
  *
  * test_binary_format supports only COPY FROM.  It reads all the input as
  * binary data, and reports how many bytes it got without returning any row.
@@ -37,11 +39,41 @@ PG_MODULE_MAGIC;
  * reset the attributes that aren't in the list.
  */
 
+/* test_format's own options */
+typedef struct TestCopyOptions
+{
+	int			max_attributes; /* 0 means no limit */
+} TestCopyOptions;
+
 /* test_format's state in COPY FROM */
 typedef struct TestCopyFromState
 {
 	StringInfoData line;		/* the current line */
 } TestCopyFromState;
+
+static bool
+TestCopyProcessOneOption(ParseState *pstate, CopyFormatOptions *opts,
+						 bool is_from, DefElem *option)
+{
+	TestCopyOptions *topts;
+
+	if (strcmp(option->defname, "max_attributes") != 0)
+		return false;
+
+	if (opts->format_private_opts == NULL)
+		opts->format_private_opts = palloc0_object(TestCopyOptions);
+	topts = opts->format_private_opts;
+
+	if (topts->max_attributes != 0)
+		errorConflictingDefElem(option, pstate);
+	topts->max_attributes = defGetInt32(option);
+	if (topts->max_attributes <= 0)
+		ereport(ERROR,
+				errcode(ERRCODE_INVALID_PARAMETER_VALUE),
+				errmsg("\"%s\" must be positive", "max_attributes"));
+
+	return true;
+}
 
 /*
  * Check the NULL option, the only option of the built-in formats that
@@ -56,6 +88,20 @@ TestCopyValidateOptions(CopyFormatOptions *opts, bool is_from)
 		ereport(ERROR,
 				errcode(ERRCODE_INVALID_PARAMETER_VALUE),
 				errmsg("NULL marker of test_format cannot contain a comma or a newline"));
+}
+
+/* Check max_attributes when the COPY starts */
+static void
+TestCopyCheckMaxAttributes(CopyFormatOptions *opts, List *attnumlist)
+{
+	TestCopyOptions *topts = opts->format_private_opts;
+
+	if (topts != NULL && topts->max_attributes > 0 &&
+		list_length(attnumlist) > topts->max_attributes)
+		ereport(ERROR,
+				errcode(ERRCODE_INVALID_PARAMETER_VALUE),
+				errmsg("too many columns: %d, max_attributes is %d",
+					   list_length(attnumlist), topts->max_attributes));
 }
 
 /* The NULL marker of test_format */
@@ -78,6 +124,8 @@ TestCopyToOutFunc(CopyToState cstate, Oid atttypid, FmgrInfo *finfo)
 static void
 TestCopyToStart(CopyToState cstate, TupleDesc tupDesc)
 {
+	TestCopyCheckMaxAttributes(&cstate->opts, cstate->attnumlist);
+
 	ereport(NOTICE,
 			errmsg("CopyToStart: the number of attributes of table: %d, the number of attributes to output: %d",
 				   tupDesc->natts, list_length(cstate->attnumlist)));
@@ -139,6 +187,8 @@ TestCopyFromStart(CopyFromState cstate, TupleDesc tupDesc)
 {
 	MemoryContext oldcxt = MemoryContextSwitchTo(cstate->copycontext);
 	TestCopyFromState *state = palloc_object(TestCopyFromState);
+
+	TestCopyCheckMaxAttributes(&cstate->opts, cstate->attnumlist);
 
 	initStringInfo(&state->line);
 
@@ -329,6 +379,7 @@ static const CopyCustomFormatEntry TestCopyFormat = {
 	.to_routine = &TestCopyToRoutine,
 	.from_routine = &TestCopyFromRoutine,
 	.accept_options = COPY_OPTION_NULL,
+	.option_fn = TestCopyProcessOneOption,
 	.validate_fn = TestCopyValidateOptions,
 };
 

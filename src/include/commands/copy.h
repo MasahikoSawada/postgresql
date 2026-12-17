@@ -131,6 +131,9 @@ typedef struct CopyFormatOptions
 
 	/* Registered entry of the custom format; NULL for built-in formats */
 	const struct CopyCustomFormatEntry *custom_format_entry;
+
+	/* Options of the custom format, set by its own option callback */
+	void	   *format_private_opts;
 } CopyFormatOptions;
 
 /* These are defined in copy_state.h */

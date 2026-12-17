@@ -2425,6 +2425,7 @@ ProcSignalReason
 ProcSignalSlot
 ProcState
 ProcWaitStatus
+ProcessOneCopyOptionFn
 ProcessUtilityContext
 ProcessUtility_hook_type
 ProcessingMode
@@ -3168,6 +3169,7 @@ Tcl_Size
 Tcl_Time
 TempNamespaceStatus
 TestCopyFromState
+TestCopyOptions
 TestCustomScanState
 TestDSMRegistryHashEntry
 TestDSMRegistryStruct
