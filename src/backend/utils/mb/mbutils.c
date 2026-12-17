@@ -794,7 +794,6 @@ static char *
 perform_default_encoding_conversion(const char *src, int len,
 									bool is_client_to_server)
 {
-	char	   *result;
 	int			src_encoding,
 				dest_encoding;
 	FmgrInfo   *flinfo;
@@ -814,6 +813,24 @@ perform_default_encoding_conversion(const char *src, int len,
 
 	if (flinfo == NULL)
 		return unconstify(char *, src);
+
+	return pg_do_encoding_conversion_finfo(flinfo, src, len,
+										   src_encoding, dest_encoding);
+}
+
+/*
+ * Convert src string from src_encoding to dest_encoding with the conversion
+ * function flinfo, which the caller has looked up.  This is for a caller that
+ * converts many strings in encodings other than the client encoding, for
+ * which pg_do_encoding_conversion() would look up the function each time.
+ *
+ * The result is palloc'd and null-terminated.
+ */
+char *
+pg_do_encoding_conversion_finfo(FmgrInfo *flinfo, const char *src, int len,
+								int src_encoding, int dest_encoding)
+{
+	char	   *result;
 
 	/*
 	 * Allocate space for conversion result, being wary of integer overflow.

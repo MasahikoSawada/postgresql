@@ -8,16 +8,76 @@ COPY copy_data TO stdout WITH (format 'test_format');          -- Start, OneRow 
 COPY copy_data (a, b) TO stdout WITH (format 'test_format');   -- Start: natts 2
 COPY (SELECT a FROM copy_data) TO stdout WITH (format 'test_format'); -- Start: natts 1
 
-COPY copy_data_in FROM stdin WITH (format 'test_format');      -- Start, OneRow, End
+COPY copy_data_in FROM stdin WITH (format 'test_format');
+1,2,3
+null,5,null
 \.
-COPY copy_data_in (b, a) FROM stdin WITH (format 'test_format'); -- Start: natts 2
+-- Core sets the columns not in the column list
+COPY copy_data_in (b, a) FROM stdin WITH (format 'test_format');
+8,7
+\.
+SELECT * FROM copy_data_in;
+
+-- Write to and read from a file.
+\getenv abs_builddir PG_ABS_BUILDDIR
+\set filename :abs_builddir '/results/test_copy_custom_format.data'
+COPY copy_data TO :'filename' WITH (format 'test_format');
+TRUNCATE copy_data_in;
+COPY copy_data_in FROM :'filename' WITH (format 'test_format');
+SELECT * FROM copy_data_in;
+
+-- file_fdw reads the file with COPY FROM, so it can read a custom format too.
+-- Selecting some of the columns has file_fdw pass convert_selectively.
+CREATE EXTENSION file_fdw;
+CREATE SERVER file_server FOREIGN DATA WRAPPER file_fdw;
+CREATE FOREIGN TABLE copy_data_fdw (a smallint, b integer, c bigint)
+  SERVER file_server OPTIONS (filename :'filename', format 'test_format');
+SELECT * FROM copy_data_fdw;
+SELECT a, c FROM copy_data_fdw WHERE a > 10;
+ANALYZE copy_data_fdw;
+SELECT reltuples FROM pg_class WHERE relname = 'copy_data_fdw';
+
+-- Core sends what the format writes for each row.  Write rows larger than
+-- the initial output buffer, and check that each is written once.
+\set large_filename :abs_builddir '/results/test_copy_custom_format_large.data'
+COPY (SELECT repeat('x', 50000) FROM generate_series(1, 3)) TO :'large_filename' WITH (format 'test_format');
+SELECT pg_read_file(:'large_filename') = repeat(repeat('x', 50000) || E'\n', 3) || E'END\n' AS ok;
+
+-- The format converts the fields with the input functions, which apply the
+-- typmod and the domain constraints of the columns.
+CREATE DOMAIN short_text AS text CHECK (length(VALUE) < 4);
+CREATE TABLE copy_typmod (a varchar(3), b short_text);
+COPY copy_typmod FROM stdin WITH (format 'test_format');
+abc,abc
+\.
+COPY copy_typmod FROM stdin WITH (format 'test_format'); -- ERROR: too long
+ab,ab
+abcd,ab
+\.
+COPY copy_typmod FROM stdin WITH (format 'test_format'); -- ERROR: domain check
+ab,abcd
+\.
+SELECT * FROM copy_typmod;
+
+-- Malformed records
+COPY copy_data_in FROM stdin WITH (format 'test_format'); -- ERROR: missing data
+1,2
+\.
+COPY copy_data_in FROM stdin WITH (format 'test_format'); -- ERROR: extra data
+1,2,3,4
 \.
 
--- test_format reads no data, so core reports any data that follows the end
--- of its data.
-COPY copy_data_in FROM stdin WITH (format 'test_format'); -- ERROR
-1,2,3
+-- The format's data ends at a line "END".  Core reports data that follows.
+COPY copy_data_in FROM stdin WITH (format 'test_format');
+7,8,9
+END
 \.
+COPY copy_data_in FROM stdin WITH (format 'test_format'); -- ERROR
+10,11,12
+END
+13,14,15
+\.
+SELECT * FROM copy_data_in WHERE a IN (7, 10, 13);
 
 -- test_unlisted_format sets columns that aren't in the column list.  Core
 -- resets them, so that b is null and c gets its default.
@@ -33,6 +93,10 @@ COPY copy_data TO stdout WITH (format 'test_binary_format');   -- ERROR: no COPY
 -- test_format accepts NULL for its NULL marker.  Core rejects the other
 -- options of the text format.
 COPY copy_data TO stdout WITH (format 'test_format', null 'NULL');
+COPY copy_data_in FROM stdin WITH (format 'test_format', null 'NULL');
+100,NULL,300
+\.
+SELECT * FROM copy_data_in WHERE a = 100;
 COPY copy_data TO stdout WITH (format 'test_format', bogus 1);         -- ERROR
 COPY copy_data TO stdout WITH (format 'test_format', delimiter ',');   -- ERROR
 COPY copy_data TO stdout WITH (format 'test_format', quote '"');       -- ERROR

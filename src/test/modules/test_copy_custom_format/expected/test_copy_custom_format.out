@@ -5,39 +5,150 @@ CREATE TABLE copy_data_in (a smallint, b integer, c bigint DEFAULT 42);
 COPY copy_data TO stdout WITH (format 'test_format');          -- Start, OneRow x4, End
 NOTICE:  CopyToStart: the number of attributes of table: 3, the number of attributes to output: 3
 NOTICE:  CopyToOneRow: the number of valid values: 3
+1,2,3
 NOTICE:  CopyToOneRow: the number of valid values: 3
+12,34,56
 NOTICE:  CopyToOneRow: the number of valid values: 3
+123,456,789
 NOTICE:  CopyToOneRow: the number of valid values: 3
+null,null,null
 NOTICE:  CopyToEnd
+END
 COPY copy_data (a, b) TO stdout WITH (format 'test_format');   -- Start: natts 2
 NOTICE:  CopyToStart: the number of attributes of table: 3, the number of attributes to output: 2
 NOTICE:  CopyToOneRow: the number of valid values: 3
+1,2
+NOTICE:  CopyToOneRow: the number of valid values: 3
+12,34
+NOTICE:  CopyToOneRow: the number of valid values: 3
+123,456
+NOTICE:  CopyToOneRow: the number of valid values: 3
+null,null
+NOTICE:  CopyToEnd
+END
+COPY (SELECT a FROM copy_data) TO stdout WITH (format 'test_format'); -- Start: natts 1
+NOTICE:  CopyToStart: the number of attributes of table: 1, the number of attributes to output: 1
+NOTICE:  CopyToOneRow: the number of valid values: 1
+1
+NOTICE:  CopyToOneRow: the number of valid values: 1
+12
+NOTICE:  CopyToOneRow: the number of valid values: 1
+123
+NOTICE:  CopyToOneRow: the number of valid values: 1
+null
+NOTICE:  CopyToEnd
+END
+COPY copy_data_in FROM stdin WITH (format 'test_format');
+-- Core sets the columns not in the column list
+COPY copy_data_in (b, a) FROM stdin WITH (format 'test_format');
+SELECT * FROM copy_data_in;
+ a | b | c  
+---+---+----
+ 1 | 2 |  3
+   | 5 |   
+ 7 | 8 | 42
+(3 rows)
+
+-- Write to and read from a file.
+\getenv abs_builddir PG_ABS_BUILDDIR
+\set filename :abs_builddir '/results/test_copy_custom_format.data'
+COPY copy_data TO :'filename' WITH (format 'test_format');
+NOTICE:  CopyToStart: the number of attributes of table: 3, the number of attributes to output: 3
+NOTICE:  CopyToOneRow: the number of valid values: 3
 NOTICE:  CopyToOneRow: the number of valid values: 3
 NOTICE:  CopyToOneRow: the number of valid values: 3
 NOTICE:  CopyToOneRow: the number of valid values: 3
 NOTICE:  CopyToEnd
-COPY (SELECT a FROM copy_data) TO stdout WITH (format 'test_format'); -- Start: natts 1
+TRUNCATE copy_data_in;
+COPY copy_data_in FROM :'filename' WITH (format 'test_format');
+SELECT * FROM copy_data_in;
+  a  |  b  |  c  
+-----+-----+-----
+   1 |   2 |   3
+  12 |  34 |  56
+ 123 | 456 | 789
+     |     |    
+(4 rows)
+
+-- file_fdw reads the file with COPY FROM, so it can read a custom format too.
+-- Selecting some of the columns has file_fdw pass convert_selectively.
+CREATE EXTENSION file_fdw;
+CREATE SERVER file_server FOREIGN DATA WRAPPER file_fdw;
+CREATE FOREIGN TABLE copy_data_fdw (a smallint, b integer, c bigint)
+  SERVER file_server OPTIONS (filename :'filename', format 'test_format');
+SELECT * FROM copy_data_fdw;
+  a  |  b  |  c  
+-----+-----+-----
+   1 |   2 |   3
+  12 |  34 |  56
+ 123 | 456 | 789
+     |     |    
+(4 rows)
+
+SELECT a, c FROM copy_data_fdw WHERE a > 10;
+  a  |  c  
+-----+-----
+  12 |  56
+ 123 | 789
+(2 rows)
+
+ANALYZE copy_data_fdw;
+SELECT reltuples FROM pg_class WHERE relname = 'copy_data_fdw';
+ reltuples 
+-----------
+         4
+(1 row)
+
+-- Core sends what the format writes for each row.  Write rows larger than
+-- the initial output buffer, and check that each is written once.
+\set large_filename :abs_builddir '/results/test_copy_custom_format_large.data'
+COPY (SELECT repeat('x', 50000) FROM generate_series(1, 3)) TO :'large_filename' WITH (format 'test_format');
 NOTICE:  CopyToStart: the number of attributes of table: 1, the number of attributes to output: 1
 NOTICE:  CopyToOneRow: the number of valid values: 1
 NOTICE:  CopyToOneRow: the number of valid values: 1
 NOTICE:  CopyToOneRow: the number of valid values: 1
-NOTICE:  CopyToOneRow: the number of valid values: 1
 NOTICE:  CopyToEnd
-COPY copy_data_in FROM stdin WITH (format 'test_format');      -- Start, OneRow, End
-NOTICE:  CopyFromStart: the number of attributes of table: 3, the number of attributes to input: 3
-NOTICE:  CopyFromOneRow
-NOTICE:  CopyFromEnd
-COPY copy_data_in (b, a) FROM stdin WITH (format 'test_format'); -- Start: natts 2
-NOTICE:  CopyFromStart: the number of attributes of table: 3, the number of attributes to input: 2
-NOTICE:  CopyFromOneRow
-NOTICE:  CopyFromEnd
--- test_format reads no data, so core reports any data that follows the end
--- of its data.
-COPY copy_data_in FROM stdin WITH (format 'test_format'); -- ERROR
-NOTICE:  CopyFromStart: the number of attributes of table: 3, the number of attributes to input: 3
-NOTICE:  CopyFromOneRow
-ERROR:  received copy data after end of data
+SELECT pg_read_file(:'large_filename') = repeat(repeat('x', 50000) || E'\n', 3) || E'END\n' AS ok;
+ ok 
+----
+ t
+(1 row)
+
+-- The format converts the fields with the input functions, which apply the
+-- typmod and the domain constraints of the columns.
+CREATE DOMAIN short_text AS text CHECK (length(VALUE) < 4);
+CREATE TABLE copy_typmod (a varchar(3), b short_text);
+COPY copy_typmod FROM stdin WITH (format 'test_format');
+COPY copy_typmod FROM stdin WITH (format 'test_format'); -- ERROR: too long
+ERROR:  value too long for type character varying(3)
+CONTEXT:  COPY copy_typmod, line 2
+COPY copy_typmod FROM stdin WITH (format 'test_format'); -- ERROR: domain check
+ERROR:  value for domain short_text violates check constraint "short_text_check"
+CONTEXT:  COPY copy_typmod, line 1
+SELECT * FROM copy_typmod;
+  a  |  b  
+-----+-----
+ abc | abc
+(1 row)
+
+-- Malformed records
+COPY copy_data_in FROM stdin WITH (format 'test_format'); -- ERROR: missing data
+ERROR:  missing data for column "c"
 CONTEXT:  COPY copy_data_in, line 1
+COPY copy_data_in FROM stdin WITH (format 'test_format'); -- ERROR: extra data
+ERROR:  extra data after last expected column
+CONTEXT:  COPY copy_data_in, line 1
+-- The format's data ends at a line "END".  Core reports data that follows.
+COPY copy_data_in FROM stdin WITH (format 'test_format');
+COPY copy_data_in FROM stdin WITH (format 'test_format'); -- ERROR
+ERROR:  received copy data after end of data
+CONTEXT:  COPY copy_data_in, line 2
+SELECT * FROM copy_data_in WHERE a IN (7, 10, 13);
+ a | b | c 
+---+---+---
+ 7 | 8 | 9
+(1 row)
+
 -- test_unlisted_format sets columns that aren't in the column list.  Core
 -- resets them, so that b is null and c gets its default.
 CREATE TABLE copy_unlisted (a int, b int, c int DEFAULT 42);
@@ -63,10 +174,22 @@ ERROR:  COPY format "test_binary_format" cannot be used with COPY TO
 COPY copy_data TO stdout WITH (format 'test_format', null 'NULL');
 NOTICE:  CopyToStart: the number of attributes of table: 3, the number of attributes to output: 3
 NOTICE:  CopyToOneRow: the number of valid values: 3
+1,2,3
 NOTICE:  CopyToOneRow: the number of valid values: 3
+12,34,56
 NOTICE:  CopyToOneRow: the number of valid values: 3
+123,456,789
 NOTICE:  CopyToOneRow: the number of valid values: 3
+NULL,NULL,NULL
 NOTICE:  CopyToEnd
+END
+COPY copy_data_in FROM stdin WITH (format 'test_format', null 'NULL');
+SELECT * FROM copy_data_in WHERE a = 100;
+  a  | b |  c  
+-----+---+-----
+ 100 |   | 300
+(1 row)
+
 COPY copy_data TO stdout WITH (format 'test_format', bogus 1);         -- ERROR
 ERROR:  option "bogus" not recognized
 LINE 1: ...PY copy_data TO stdout WITH (format 'test_format', bogus 1);
@@ -87,6 +210,3 @@ ERROR:  COPY REJECT_LIMIT cannot be used with format "test_format"
 COPY copy_data TO stdout WITH (format 'test_format', freeze true);       -- ERROR: FREEZE with COPY TO
 ERROR:  COPY FREEZE cannot be used with COPY TO
 COPY copy_data_in FROM stdin WITH (format 'test_format', on_error stop, log_verbosity verbose, freeze false); -- OK
-NOTICE:  CopyFromStart: the number of attributes of table: 3, the number of attributes to input: 3
-NOTICE:  CopyFromOneRow
-NOTICE:  CopyFromEnd

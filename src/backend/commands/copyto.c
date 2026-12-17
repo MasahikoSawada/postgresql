@@ -647,6 +647,38 @@ CopySendTextLikeEndOfRow(CopyToState cstate)
 }
 
 /*
+ * CopyToSendData and CopyToFlushData are exported for extensions; see
+ * copyapi.h.
+ */
+void
+CopyToSendData(CopyToState cstate, const void *databuf, int datasize)
+{
+	CopySendData(cstate, databuf, datasize);
+}
+
+void
+CopyToFlushData(CopyToState cstate)
+{
+	/* Nothing to do if no data is buffered */
+	if (cstate->fe_msgbuf->len == 0)
+		return;
+
+	CopySendEndOfRow(cstate);
+}
+
+/*
+ * Exported for extensions; see copyapi.h.
+ */
+char *
+CopyToConvertFromServer(CopyToState cstate, const char *str, int len)
+{
+	if (!cstate->need_transcoding)
+		return unconstify(char *, str);
+
+	return pg_server_to_any(str, len, cstate->file_encoding);
+}
+
+/*
  * These functions do apply some data conversion
  */
 
@@ -1285,6 +1317,10 @@ DoCopyTo(CopyToState cstate)
 
 	cstate->routine->CopyToStart(cstate, tupDesc);
 
+	/* Send what a custom format has written at the start, such as a header */
+	if (cstate->opts.format == COPY_FORMAT_CUSTOM)
+		CopyToFlushData(cstate);
+
 	if (cstate->rel)
 	{
 		/*
@@ -1314,6 +1350,10 @@ DoCopyTo(CopyToState cstate)
 	}
 
 	cstate->routine->CopyToEnd(cstate);
+
+	/* Send what a custom format has written at the end */
+	if (cstate->opts.format == COPY_FORMAT_CUSTOM)
+		CopyToFlushData(cstate);
 
 	MemoryContextDelete(cstate->rowcontext);
 
@@ -1406,6 +1446,13 @@ CopyOneRowTo(CopyToState cstate, TupleTableSlot *slot)
 	slot_getallattrs(slot);
 
 	cstate->routine->CopyToOneRow(cstate, slot);
+
+	/*
+	 * Send what a custom format has written for the row, so that each row
+	 * goes in a CopyData message of its own, as with the built-in formats.
+	 */
+	if (cstate->opts.format == COPY_FORMAT_CUSTOM)
+		CopyToFlushData(cstate);
 
 	MemoryContextSwitchTo(oldcontext);
 }

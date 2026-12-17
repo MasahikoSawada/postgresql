@@ -25,4 +25,10 @@ tests += {
       'test_copy_custom_format',
     ],
   },
+  'tap': {
+    'tests': [
+      't/001_binary_protocol.pl',
+      't/002_encoding.pl',
+    ],
+  },
 }

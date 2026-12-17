@@ -655,6 +655,11 @@ extern int	pg_do_encoding_conversion_buf(Oid proc,
 										  unsigned char *src, int srclen,
 										  unsigned char *dest, int destlen,
 										  bool noError);
+struct FmgrInfo;
+extern char *pg_do_encoding_conversion_finfo(struct FmgrInfo *flinfo,
+											 const char *src, int len,
+											 int src_encoding,
+											 int dest_encoding);
 
 extern char *pg_client_to_server(const char *s, int len);
 extern char *pg_server_to_client(const char *s, int len);

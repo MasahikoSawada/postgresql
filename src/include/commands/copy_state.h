@@ -47,7 +47,8 @@ typedef enum EolType
  *
  * The fields in the first section are available to extensions implementing a
  * COPY format.  The others are internal to core and the built-in formats, and
- * a format must not use them.
+ * a format must not use them; it uses the functions declared in copyapi.h
+ * instead.
  */
 typedef struct CopyFromStateData
 {
@@ -78,6 +79,8 @@ typedef struct CopyFromStateData
 	int			file_encoding;	/* file or remote side's character encoding */
 	bool		need_transcoding;	/* file encoding diff from server? */
 	Oid			conversion_proc;	/* encoding conversion function */
+	FmgrInfo   *conversion_finfo;	/* conversion_proc, set up on first use by
+									 * CopyFromConvertToServer() */
 
 	/* parameters from the COPY command */
 	char	   *filename;		/* filename, or NULL for STDIN */

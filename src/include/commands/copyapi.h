@@ -128,6 +128,8 @@ typedef struct CopyFromRoutine
 	 * Once a custom format returns false, core reports an error if more input
 	 * follows, as the binary format does after its end marker, so that a
 	 * CopyFail message that the client sends after the data aborts the COPY.
+	 * A format that reads ahead into a buffer of its own has to check the
+	 * rest of it by itself.
 	 */
 	bool		(*CopyFromOneRow) (CopyFromState cstate, ExprContext *econtext,
 								   Datum *values, bool *nulls);
@@ -189,5 +191,42 @@ typedef struct CopyCustomFormatEntry
 extern void RegisterCopyCustomFormat(const CopyCustomFormatEntry *entry);
 
 extern const CopyCustomFormatEntry *GetCopyCustomFormatEntry(const char *name);
+
+/*
+ * Functions for a format to read and write the data of COPY.
+ *
+ * CopyToSendData() appends data to the output buffer.  Core sends the buffer
+ * after each of the CopyToStart, CopyToOneRow and CopyToEnd callbacks, so that
+ * each row of a textual format goes in a CopyData message of its own, as the
+ * protocol documents.  A format needs to call CopyToFlushData() only if it
+ * writes much data in one callback, since the buffer can't grow beyond 1GB.
+ * Neither function adds a line terminator.
+ *
+ * CopyFromGetData() reads at least 'minread' and at most 'maxread' bytes into
+ * 'databuf', where 0 < 'minread' <= 'maxread', and returns the number of
+ * bytes read; if this is less than 'minread', EOF was detected.
+ *
+ * The data is in the file encoding, which is opts.file_encoding, or the
+ * client encoding if that is -1.  CopyToConvertFromServer() and
+ * CopyFromConvertToServer() convert between it and the server encoding.  Both
+ * return 'str' itself if no conversion is needed, and a palloc'd
+ * null-terminated string otherwise.  CopyFromConvertToServer() also verifies
+ * the data, and accepts only whole characters.
+ *
+ * In a client-only encoding such as SJIS, a byte after the first byte of a
+ * multibyte character can look like an ASCII character, such as a backslash.
+ * A format that looks for an ASCII byte before converting the data has to
+ * skip over multibyte characters with pg_encoding_mblen(), as the built-in
+ * formats do in COPY TO.
+ */
+extern void CopyToSendData(CopyToState cstate, const void *databuf,
+						   int datasize);
+extern void CopyToFlushData(CopyToState cstate);
+extern char *CopyToConvertFromServer(CopyToState cstate, const char *str,
+									 int len);
+extern int	CopyFromGetData(CopyFromState cstate, void *databuf, int minread,
+							int maxread);
+extern char *CopyFromConvertToServer(CopyFromState cstate, const char *str,
+									 int len);
 
 #endif							/* COPYAPI_H */

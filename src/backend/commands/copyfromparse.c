@@ -362,6 +362,74 @@ CopyGetData(CopyFromState cstate, void *databuf, int minread, int maxread)
 	return bytesread;
 }
 
+/*
+ * Exported for extensions; see copyapi.h.
+ *
+ * Unlike CopyGetData(), this also updates the COPY progress, which the
+ * built-in formats do when loading the raw buffer.
+ */
+int
+CopyFromGetData(CopyFromState cstate, void *databuf, int minread, int maxread)
+{
+	int			nbytes;
+
+	/*
+	 * A read shorter than minread is taken as EOF, which is right only with
+	 * these limits.
+	 */
+	if (minread < 1 || minread > maxread)
+		elog(ERROR, "invalid COPY read size: minread %d, maxread %d",
+			 minread, maxread);
+
+	nbytes = CopyGetData(cstate, databuf, minread, maxread);
+
+	/*
+	 * Remember that the format has seen the end of the input, so that we
+	 * don't read the source again in CopyFromCustomOneRow().  Not every kind
+	 * of source records it by itself.
+	 */
+	if (nbytes < minread)
+		cstate->raw_reached_eof = true;
+
+	cstate->bytes_processed += nbytes;
+	pgstat_progress_update_param(PROGRESS_COPY_BYTES_PROCESSED,
+								 cstate->bytes_processed);
+
+	return nbytes;
+}
+
+/*
+ * Exported for extensions; see copyapi.h.
+ */
+char *
+CopyFromConvertToServer(CopyFromState cstate, const char *str, int len)
+{
+	/*
+	 * pg_any_to_server() only validates the data if no conversion is needed,
+	 * and uses a cached conversion function for the client encoding.
+	 */
+	if (!cstate->need_transcoding || len <= 0 ||
+		cstate->file_encoding == pg_get_client_encoding())
+		return pg_any_to_server(str, len, cstate->file_encoding);
+
+	/*
+	 * For any other encoding, it would look up the conversion function for
+	 * each call, so use the one that BeginCopyFrom() looked up.
+	 */
+	if (cstate->conversion_finfo == NULL)
+	{
+		FmgrInfo   *finfo = MemoryContextAlloc(cstate->copycontext,
+											   sizeof(FmgrInfo));
+
+		fmgr_info_cxt(cstate->conversion_proc, finfo, cstate->copycontext);
+		cstate->conversion_finfo = finfo;
+	}
+
+	return pg_do_encoding_conversion_finfo(cstate->conversion_finfo, str, len,
+										   cstate->file_encoding,
+										   GetDatabaseEncoding());
+}
+
 
 /*
  * These functions do apply some data conversion
