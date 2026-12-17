@@ -123,7 +123,7 @@ typedef struct CopyFromRoutine
 	 * A custom format must return values that are valid for the attributes,
 	 * including the typmod and the domain constraints, which core doesn't
 	 * check.  The type's input or receive function applies them when called
-	 * with the typmod.
+	 * with the typmod, as CopyFromConvertField() below does.
 	 *
 	 * Once a custom format returns false, core reports an error if more input
 	 * follows, as the binary format does after its end marker, so that a
@@ -244,5 +244,21 @@ extern int	CopyFromGetData(CopyFromState cstate, void *databuf, int minread,
 							int maxread);
 extern char *CopyFromConvertToServer(CopyFromState cstate, const char *str,
 									 int len);
+
+/*
+ * Convert a field in the CopyFromOneRow callback of a custom format.  'str'
+ * is a null-terminated string in the server encoding, or NULL for a null
+ * value.  It is converted with the input function of attribute 'attnum',
+ * which must be in cstate->attnumlist, and the result is stored in
+ * values[attnum - 1] and nulls[attnum - 1].  The input function applies the
+ * typmod and the domain constraints, and an invalid value is reported as an
+ * error, with the attribute and the value in the error context.
+ *
+ * Core looks up the input function the first time it converts a field of the
+ * attribute.  It doesn't use the functions that CopyFromInFunc looked up,
+ * which can be receive functions.
+ */
+extern void CopyFromConvertField(CopyFromState cstate, AttrNumber attnum,
+								 char *str, Datum *values, bool *nulls);
 
 #endif							/* COPYAPI_H */

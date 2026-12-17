@@ -30,6 +30,10 @@ PG_MODULE_MAGIC;
  * functions.  It takes the NULL option for its NULL marker, and an option of
  * its own, max_attributes, which limits the number of columns copied.
  *
+ * test_helper_format is the same as test_format, except that in COPY FROM it
+ * has core convert the fields.  Its CopyFromInFunc looks up the receive
+ * functions, which core must not use for that.  It takes no options.
+ *
  * test_binary_format supports only COPY FROM.  It reads all the input as
  * binary data, and reports how many bytes it got without returning any row.
  *
@@ -45,9 +49,10 @@ typedef struct TestCopyOptions
 	int			max_attributes; /* 0 means no limit */
 } TestCopyOptions;
 
-/* test_format's state in COPY FROM */
+/* test_format's and test_helper_format's state in COPY FROM */
 typedef struct TestCopyFromState
 {
+	bool		use_helper;		/* have core convert the fields? */
 	StringInfoData line;		/* the current line */
 } TestCopyFromState;
 
@@ -190,6 +195,30 @@ TestCopyFromStart(CopyFromState cstate, TupleDesc tupDesc)
 
 	TestCopyCheckMaxAttributes(&cstate->opts, cstate->attnumlist);
 
+	state->use_helper = false;
+	initStringInfo(&state->line);
+
+	cstate->format_private = state;
+	MemoryContextSwitchTo(oldcxt);
+}
+
+static void
+TestCopyFromHelperInFunc(CopyFromState cstate, Oid atttypid, FmgrInfo *finfo,
+						 Oid *typioparam)
+{
+	Oid			func_oid;
+
+	getTypeBinaryInputInfo(atttypid, &func_oid, typioparam);
+	fmgr_info(func_oid, finfo);
+}
+
+static void
+TestCopyFromHelperStart(CopyFromState cstate, TupleDesc tupDesc)
+{
+	MemoryContext oldcxt = MemoryContextSwitchTo(cstate->copycontext);
+	TestCopyFromState *state = palloc_object(TestCopyFromState);
+
+	state->use_helper = true;
 	initStringInfo(&state->line);
 
 	cstate->format_private = state;
@@ -237,8 +266,6 @@ TestCopyFromOneRow(CopyFromState cstate, ExprContext *econtext,
 
 	foreach_int(attnum, cstate->attnumlist)
 	{
-		int			m = attnum - 1;
-		int32		typmod = TupleDescAttr(tupDesc, m)->atttypmod;
 		char	   *field = next;
 		char	   *comma;
 
@@ -260,13 +287,21 @@ TestCopyFromOneRow(CopyFromState cstate, ExprContext *econtext,
 		if (strcmp(field, TestCopyNullMarker(&cstate->opts)) == 0)
 			field = NULL;
 
-		/*
-		 * The input function applies the typmod and the domain constraints of
-		 * the attribute, which core doesn't check for us.
-		 */
-		values[m] = InputFunctionCall(&cstate->in_functions[m], field,
-									  cstate->typioparams[m], typmod);
-		nulls[m] = (field == NULL);
+		if (state->use_helper)
+			CopyFromConvertField(cstate, attnum, field, values, nulls);
+		else
+		{
+			int			m = attnum - 1;
+			int32		typmod = TupleDescAttr(tupDesc, m)->atttypmod;
+
+			/*
+			 * The input function applies the typmod and the domain
+			 * constraints of the attribute, which core doesn't check for us.
+			 */
+			values[m] = InputFunctionCall(&cstate->in_functions[m], field,
+										  cstate->typioparams[m], typmod);
+			nulls[m] = (field == NULL);
+		}
 	}
 
 	if (next != NULL)
@@ -362,6 +397,13 @@ static const CopyFromRoutine TestCopyFromRoutine = {
 	.CopyFromEnd = TestCopyFromEnd,
 };
 
+static const CopyFromRoutine TestCopyFromHelperRoutine = {
+	.CopyFromInFunc = TestCopyFromHelperInFunc,
+	.CopyFromStart = TestCopyFromHelperStart,
+	.CopyFromOneRow = TestCopyFromOneRow,
+	.CopyFromEnd = TestCopyFromEnd,
+};
+
 static const CopyFromRoutine TestCopyFromBinaryRoutine = {
 	.CopyFromStart = TestCopyFromBinaryStart,
 	.CopyFromOneRow = TestCopyFromBinaryOneRow,
@@ -383,6 +425,12 @@ static const CopyCustomFormatEntry TestCopyFormat = {
 	.validate_fn = TestCopyValidateOptions,
 };
 
+static const CopyCustomFormatEntry TestCopyHelperFormat = {
+	.name = "test_helper_format",
+	.to_routine = &TestCopyToRoutine,
+	.from_routine = &TestCopyFromHelperRoutine,
+};
+
 static const CopyCustomFormatEntry TestCopyBinaryFormat = {
 	.name = "test_binary_format",
 	.binary = true,
@@ -398,6 +446,7 @@ void
 _PG_init(void)
 {
 	RegisterCopyCustomFormat(&TestCopyFormat);
+	RegisterCopyCustomFormat(&TestCopyHelperFormat);
 	RegisterCopyCustomFormat(&TestCopyBinaryFormat);
 	RegisterCopyCustomFormat(&TestCopyUnlistedFormat);
 }

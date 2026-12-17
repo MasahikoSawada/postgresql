@@ -104,6 +104,9 @@ typedef struct CopyFromStateData
 								 * default value */
 	bool	   *unlisted_attrs; /* attributes that a custom format must not
 								 * set, or NULL if there are none */
+	FmgrInfo   *convert_functions;	/* input functions for
+									 * CopyFromConvertField() */
+	Oid		   *convert_typioparams;	/* their typioparams */
 	ErrorSaveContext *escontext;	/* soft error trapped during in_functions
 									 * execution */
 	uint64		num_errors;		/* total number of rows which contained soft

@@ -131,6 +131,30 @@ SELECT * FROM copy_typmod;
  abc | abc
 (1 row)
 
+-- test_helper_format has core convert the fields.  The error context shows
+-- the column and the value.  The table has a dropped column, so that the
+-- attribute numbers aren't the positions in the column list.
+CREATE TABLE copy_helper (a int, x int, b varchar(3), c short_text);
+ALTER TABLE copy_helper DROP COLUMN x;
+COPY copy_helper FROM stdin WITH (format 'test_helper_format');
+COPY copy_helper (c, a) FROM stdin WITH (format 'test_helper_format');
+COPY copy_helper FROM stdin WITH (format 'test_helper_format'); -- ERROR: too long
+ERROR:  value too long for type character varying(3)
+CONTEXT:  COPY copy_helper, line 2, column b: "abcd"
+COPY copy_helper FROM stdin WITH (format 'test_helper_format'); -- ERROR: domain check
+ERROR:  value for domain short_text violates check constraint "short_text_check"
+CONTEXT:  COPY copy_helper, line 1, column c: "abcd"
+COPY copy_helper FROM stdin WITH (format 'test_helper_format'); -- ERROR: invalid integer
+ERROR:  invalid input syntax for type integer: "x"
+CONTEXT:  COPY copy_helper, line 1, column a: "x"
+SELECT * FROM copy_helper ORDER BY a;
+ a |  b  |  c  
+---+-----+-----
+ 1 | abc | ab
+ 3 |     | xyz
+   |     | 
+(3 rows)
+
 -- Malformed records
 COPY copy_data_in FROM stdin WITH (format 'test_format'); -- ERROR: missing data
 ERROR:  missing data for column "c"
@@ -169,6 +193,16 @@ LINE 1: COPY copy_data TO stdout WITH (format 'text', format 'csv');
                                                       ^
 COPY copy_data TO stdout WITH (format 'test_binary_format');   -- ERROR: no COPY TO
 ERROR:  COPY format "test_binary_format" cannot be used with COPY TO
+-- test_helper_format accepts no options, so core rejects the options of the
+-- text format.
+COPY copy_data TO stdout WITH (format 'test_helper_format', delimiter ',');  -- ERROR
+ERROR:  COPY DELIMITER cannot be used with format "test_helper_format"
+COPY copy_data TO stdout WITH (format 'test_helper_format', null 'x');       -- ERROR
+ERROR:  COPY NULL cannot be used with format "test_helper_format"
+COPY copy_data TO stdout WITH (format 'test_helper_format', header);         -- ERROR
+ERROR:  COPY HEADER cannot be used with format "test_helper_format"
+COPY copy_data TO stdout WITH (format 'test_helper_format', quote '"');      -- ERROR
+ERROR:  COPY QUOTE cannot be used with format "test_helper_format"
 -- test_format accepts NULL for its NULL marker, and has an option of its own.
 -- Core rejects the other options of the text format.
 COPY copy_data TO stdout WITH (format 'test_format', null 'NULL');

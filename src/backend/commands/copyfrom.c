@@ -251,6 +251,25 @@ CopyFromBinaryEnd(CopyFromState cstate)
 }
 
 /*
+ * Look up the text input function of attribute 'att' for
+ * CopyFromConvertField().  This is done the first time it converts a field of
+ * the attribute, so that a format that never asks core to convert a field
+ * doesn't pay for the lookups.
+ */
+void
+CopyFromSetupInputFunction(CopyFromState cstate, Form_pg_attribute att)
+{
+	int			m = att->attnum - 1;
+	MemoryContext oldcxt = MemoryContextSwitchTo(cstate->copycontext);
+
+	CopyFromTextLikeInFunc(cstate, att->atttypid,
+						   &cstate->convert_functions[m],
+						   &cstate->convert_typioparams[m]);
+
+	MemoryContextSwitchTo(oldcxt);
+}
+
+/*
  * error context callback for COPY FROM
  *
  * The argument for the error context must be CopyFromState.
@@ -1784,6 +1803,16 @@ BeginCopyFrom(ParseState *pstate,
 	typioparams = palloc_array(Oid, num_phys_attrs);
 	defmap = palloc_array(int, num_phys_attrs);
 	defexprs = palloc_array(ExprState *, num_phys_attrs);
+
+	/*
+	 * CopyFromConvertField() looks up its own input functions on first use,
+	 * since the format's CopyFromInFunc may have looked up receive functions.
+	 */
+	if (cstate->opts.format == COPY_FORMAT_CUSTOM)
+	{
+		cstate->convert_functions = palloc0_array(FmgrInfo, num_phys_attrs);
+		cstate->convert_typioparams = palloc0_array(Oid, num_phys_attrs);
+	}
 
 	for (int attnum = 1; attnum <= num_phys_attrs; attnum++)
 	{

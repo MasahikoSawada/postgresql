@@ -59,6 +59,30 @@ ab,abcd
 \.
 SELECT * FROM copy_typmod;
 
+-- test_helper_format has core convert the fields.  The error context shows
+-- the column and the value.  The table has a dropped column, so that the
+-- attribute numbers aren't the positions in the column list.
+CREATE TABLE copy_helper (a int, x int, b varchar(3), c short_text);
+ALTER TABLE copy_helper DROP COLUMN x;
+COPY copy_helper FROM stdin WITH (format 'test_helper_format');
+1,abc,ab
+null,null,null
+\.
+COPY copy_helper (c, a) FROM stdin WITH (format 'test_helper_format');
+xyz,3
+\.
+COPY copy_helper FROM stdin WITH (format 'test_helper_format'); -- ERROR: too long
+4,abc,ab
+5,abcd,ab
+\.
+COPY copy_helper FROM stdin WITH (format 'test_helper_format'); -- ERROR: domain check
+6,ab,abcd
+\.
+COPY copy_helper FROM stdin WITH (format 'test_helper_format'); -- ERROR: invalid integer
+x,ab,ab
+\.
+SELECT * FROM copy_helper ORDER BY a;
+
 -- Malformed records
 COPY copy_data_in FROM stdin WITH (format 'test_format'); -- ERROR: missing data
 1,2
@@ -89,6 +113,13 @@ SELECT * FROM copy_unlisted;
 COPY copy_data TO stdout WITH (format 'nonexistent');          -- ERROR: not recognized
 COPY copy_data TO stdout WITH (format 'text', format 'csv');   -- ERROR: conflicting
 COPY copy_data TO stdout WITH (format 'test_binary_format');   -- ERROR: no COPY TO
+
+-- test_helper_format accepts no options, so core rejects the options of the
+-- text format.
+COPY copy_data TO stdout WITH (format 'test_helper_format', delimiter ',');  -- ERROR
+COPY copy_data TO stdout WITH (format 'test_helper_format', null 'x');       -- ERROR
+COPY copy_data TO stdout WITH (format 'test_helper_format', header);         -- ERROR
+COPY copy_data TO stdout WITH (format 'test_helper_format', quote '"');      -- ERROR
 
 -- test_format accepts NULL for its NULL marker, and has an option of its own.
 -- Core rejects the other options of the text format.

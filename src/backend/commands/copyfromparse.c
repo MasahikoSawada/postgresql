@@ -1104,6 +1104,46 @@ CopyFromCustomOneRow(CopyFromState cstate, ExprContext *econtext,
 }
 
 /*
+ * Exported for custom formats; see copyapi.h.
+ */
+void
+CopyFromConvertField(CopyFromState cstate, AttrNumber attnum, char *str,
+					 Datum *values, bool *nulls)
+{
+	TupleDesc	tupDesc = RelationGetDescr(cstate->rel);
+	Form_pg_attribute att;
+	bool		ok PG_USED_FOR_ASSERTS_ONLY;
+
+	if (attnum < 1 || attnum > tupDesc->natts ||
+		TupleDescAttr(tupDesc, attnum - 1)->attisdropped)
+		elog(ERROR, "invalid attribute number %d", attnum);
+	if (cstate->unlisted_attrs != NULL && cstate->unlisted_attrs[attnum - 1])
+		elog(ERROR, "attribute %d is not in the COPY column list", attnum);
+	att = TupleDescAttr(tupDesc, attnum - 1);
+
+	/* Look up the input function on first use; BeginCopyFrom() zeroes them */
+	if (unlikely(!OidIsValid(cstate->convert_functions[attnum - 1].fn_oid)))
+		CopyFromSetupInputFunction(cstate, att);
+
+	/* Show the attribute and the value in the error context */
+	cstate->cur_attname = NameStr(att->attname);
+	cstate->cur_attval = str;
+
+	ok = InputFunctionCallSafe(&cstate->convert_functions[attnum - 1], str,
+							   cstate->convert_typioparams[attnum - 1],
+							   att->atttypmod,
+							   (Node *) cstate->escontext,
+							   &values[attnum - 1]);
+	nulls[attnum - 1] = (str == NULL);
+
+	cstate->cur_attname = NULL;
+	cstate->cur_attval = NULL;
+
+	/* ON_ERROR STOP is the only choice for a custom format */
+	Assert(ok);
+}
+
+/*
  * Workhorse for CopyFromTextOneRow() and CopyFromCSVOneRow().
  *
  * We use pg_always_inline to reduce function call overhead
